@@ -78,10 +78,18 @@
             </div>
 
             <div class="form-group col-span-2">
-              <label for="drug">Thuốc <span class="sub-label">(Gõ tên thuốc -> Enter/Click để chọn nhanh, mỗi thuốc 1 dòng dạng: Tên thuốc x SL)</span></label>
-              <div class="autocomplete-wrap">
-                <textarea id="drug" name="drug" rows="5" placeholder="Nhập thuốc (VD: Cefalexin (viên) x 15)">Không</textarea>
-                <div id="drugDropdown" class="dropdown-list hidden"></div>
+              <label>Thuốc <span class="sub-label">(Chọn tên thuốc + nhập số lượng, bấm "+ Thêm thuốc" để thêm dòng)</span></label>
+              <div class="drug-builder" id="createDrugBuilder">
+                <div class="drug-rows-head">
+                  <span>Tên thuốc</span>
+                  <span>Số lượng</span>
+                  <span></span>
+                </div>
+                <div class="drug-rows-list" id="createDrugRows"></div>
+                <div class="drug-builder-footer">
+                  <button type="button" id="btnAddCreateDrugRow" class="btn btn-outline btn-sm">+ Thêm thuốc</button>
+                  <button type="button" id="btnClearCreateDrugRows" class="btn btn-outline btn-sm">Xóa hết thuốc</button>
+                </div>
               </div>
             </div>
           </div>
@@ -163,15 +171,22 @@
             <input type="date" id="drugImportDate" />
           </div>
           <div class="form-group">
-            <label for="drugImportInputArea">Danh sách thuốc nhập <span class="sub-label">(Mỗi dòng: Tên thuốc x Số lượng)</span></label>
-            <div class="autocomplete-wrap">
-              <textarea id="drugImportInputArea" rows="6" placeholder="VD:&#10;Cefalexin (viên) x 500&#10;Meloxicam (viên) x 300"></textarea>
-              <div id="drugImportDropdown" class="dropdown-list hidden"></div>
+            <label>Danh sách thuốc nhập <span class="sub-label">(Chọn tên thuốc + nhập số lượng nhập kho)</span></label>
+            <div class="drug-builder" id="importDrugBuilder">
+              <div class="drug-rows-head">
+                <span>Tên thuốc</span>
+                <span>Số lượng nhập</span>
+                <span></span>
+              </div>
+              <div class="drug-rows-list" id="importDrugRows"></div>
+              <div class="drug-builder-footer">
+                <button type="button" id="btnAddImportDrugRow" class="btn btn-outline btn-sm">+ Thêm dòng thuốc</button>
+              </div>
             </div>
           </div>
           <div class="form-actions">
             <button type="button" id="btnSubmitDrugImport" class="btn btn-primary">Nhập thuốc</button>
-            <button type="button" id="btnClearDrugImport" class="btn btn-outline">Xóa ô nhập</button>
+            <button type="button" id="btnClearDrugImport" class="btn btn-outline">Xóa danh sách</button>
           </div>
 
           <hr class="divider" />
@@ -410,8 +425,12 @@
             <input type="tel" id="editPhone" required />
           </div>
           <div class="form-group col-span-2">
-            <label for="editFullName">Họ và tên</label>
-            <input type="text" id="editFullName" required />
+            <label for="editFullName">Họ và tên <span class="sub-label">(Có thể tìm và chọn lại bệnh nhân cũ)</span></label>
+            <div class="input-with-btn autocomplete-wrap">
+              <input type="text" id="editFullName" placeholder="Nhập tên hoặc SĐT để tìm BN cũ" required />
+              <button type="button" id="btnEditSearchPatient" class="btn btn-secondary">Tìm</button>
+              <div id="editPatientDropdown" class="dropdown-list hidden"></div>
+            </div>
           </div>
           <div class="form-group">
             <label for="editYearOfBirth">Năm sinh</label>
@@ -430,13 +449,25 @@
           </div>
           <div class="form-group col-span-2">
             <label for="editExamine">Khám bệnh</label>
-            <textarea id="editExamine" rows="3"></textarea>
+            <textarea id="editExamine" rows="4"></textarea>
           </div>
           <div class="form-group col-span-2">
-            <label for="editDrug">Thuốc</label>
-            <div class="autocomplete-wrap">
-              <textarea id="editDrug" rows="5"></textarea>
-              <div id="editDrugDropdown" class="dropdown-list hidden"></div>
+            <label>Thuốc <span class="sub-label">(Chọn tên thuốc + số lượng)</span></label>
+            <div class="drug-builder" id="editDrugBuilder">
+              <div class="drug-rows-head">
+                <span>Tên thuốc</span>
+                <span>Số lượng</span>
+                <span></span>
+              </div>
+              <div class="drug-rows-list" id="editDrugRows"></div>
+              <div class="drug-builder-footer">
+                <button type="button" id="btnAddEditDrugRow" class="btn btn-outline btn-sm">+ Thêm thuốc</button>
+                <button type="button" id="btnClearEditDrugRows" class="btn btn-outline btn-sm">Xóa hết thuốc</button>
+              </div>
+            </div>
+            <div id="editExtraDrugNoteWrap" class="extra-drug-note hidden">
+              <label for="editExtraDrugNote" class="sub-label">Ghi chú thuốc tự do (từ dữ liệu cũ nếu có):</label>
+              <input type="text" id="editExtraDrugNote" placeholder="Ghi chú thêm..." />
             </div>
           </div>
         </div>

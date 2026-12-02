@@ -209,107 +209,172 @@
     });
   }
 
-  // -------------------- Autocomplete: Multiline Medicine Textarea --------------------
-  function attachMedicineAutocomplete(textareaEl, dropdownEl) {
-    let selectedIdx = -1;
-    let filtered = [];
+  // -------------------- Structured Drug Row Builder (Select + Number) --------------------
+  // Matches "Drug x 15" (space before x) OR compact "PTUx50" (digit directly after x), without splitting "Nolvadex 20"
+  const DRUG_PARSE_GLOBAL_RE = /([^\n]+?)(?:\s+x\s*|\s*x(?=\d))(\d+)(?:\s*(?:viên|vien|gói|goi|chai|cuộn|cuon|tuýp|tuyp|ống|ong|hộp|hop|lọ|lo|v)\b)?/gi;
 
-    function getCurrentLineInfo() {
-      const val = textareaEl.value;
-      const pos = textareaEl.selectionStart || 0;
-      const lineStart = val.lastIndexOf("\n", pos - 1) + 1;
-      const lineEndIdx = val.indexOf("\n", pos);
-      const lineEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
-      const currentLine = val.slice(lineStart, pos);
-      return { val, pos, lineStart, lineEnd, currentLine };
-    }
+  function cleanSpaces(str) {
+    return String(str || "").replace(/\s+/g, " ").trim();
+  }
 
-    function render() {
-      const { currentLine } = getCurrentLineInfo();
-      const q = normalizeVi(currentLine);
-      if (!q || q === "khong" || currentLine.includes(" x ")) {
-        dropdownEl.classList.add("hidden");
-        return;
+  function findCanonicalMedicineName(rawName) {
+    const cleaned = cleanSpaces(rawName);
+    const norm = normalizeVi(cleaned);
+    const found = state.medicines.find((m) => m.name_norm === norm);
+    return found ? found.name : cleaned;
+  }
+
+  function parseDrugsTextToItems(rawText) {
+    const items = [];
+    const extraNotes = [];
+    const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.toLowerCase() === "không" || line.toLowerCase() === "khong" || line.toLowerCase() === "k") {
+        continue;
       }
-      filtered = state.medicines
-        .filter((m) => m.is_active !== 0 && m.name_norm.includes(q))
-        .slice(0, 20);
-      selectedIdx = filtered.length ? 0 : -1;
-      if (!filtered.length) {
-        dropdownEl.classList.add("hidden");
-        return;
+      let matchedAny = false;
+      DRUG_PARSE_GLOBAL_RE.lastIndex = 0;
+      let m;
+      while ((m = DRUG_PARSE_GLOBAL_RE.exec(line)) !== null) {
+        const rawMed = m[1].replace(/^[\s,;:\-\/\.\+]+/, "");
+        const medName = findCanonicalMedicineName(rawMed);
+        const qty = parseInt(m[2], 10);
+        if (medName && qty > 0 && normalizeVi(medName) !== "khong" && normalizeVi(medName) !== "k") {
+          items.push({ name: medName, quantity: qty });
+          matchedAny = true;
+        }
       }
-      dropdownEl.innerHTML = filtered
-        .map(
-          (m, idx) =>
-            `<div class="dropdown-item ${idx === 0 ? "selected" : ""}" data-idx="${idx}">${escapeHtml(m.name)} x </div>`
-        )
-        .join("");
-      dropdownEl.classList.remove("hidden");
+      if (!matchedAny) {
+        extraNotes.push(line);
+      }
     }
+    return { items, extraNotes };
+  }
 
-    function insertMedicine(idx) {
-      const med = filtered[idx];
-      if (!med) return;
-      const { val, lineStart, pos } = getCurrentLineInfo();
-      const insertion = med.name + " x ";
-      textareaEl.value = val.slice(0, lineStart) + insertion + val.slice(pos);
-      const newCursor = lineStart + insertion.length;
-      textareaEl.focus();
-      textareaEl.setSelectionRange(newCursor, newCursor);
-      dropdownEl.classList.add("hidden");
+  function buildMedicineOptionsHtml(selectedName) {
+    const canonicalSelected = selectedName ? findCanonicalMedicineName(selectedName) : "";
+    const selectedNorm = normalizeVi(canonicalSelected);
+    let hasMatch = false;
+
+    const options = [`<option value="">-- Chọn thuốc --</option>`];
+    state.medicines.forEach((m) => {
+      if (m.is_active === 0) return;
+      const isSel = selectedNorm && m.name_norm === selectedNorm;
+      if (isSel) hasMatch = true;
+      options.push(`<option value="${escapeHtml(m.name)}" ${isSel ? "selected" : ""}>${escapeHtml(m.name)}</option>`);
+    });
+
+    if (canonicalSelected && !hasMatch) {
+      options.push(`<option value="${escapeHtml(canonicalSelected)}" selected>${escapeHtml(canonicalSelected)} (ngoài danh mục)</option>`);
     }
+    options.push(`<option value="__custom__">+ Tự nhập tên thuốc khác...</option>`);
+    return options.join("");
+  }
 
-    textareaEl.addEventListener("focus", () => {
-      if (textareaEl.value.trim() === "Không") {
-        textareaEl.select();
+  function addDrugRow(containerEl, initialName = "", initialQty = "") {
+    const row = document.createElement("div");
+    row.className = "drug-row";
+    row.innerHTML = `
+      <div class="drug-row-med-wrap">
+        <select class="drug-row-select">${buildMedicineOptionsHtml(initialName)}</select>
+        <input type="text" class="drug-row-custom hidden" placeholder="Nhập tên thuốc mới..." />
+      </div>
+      <input type="number" class="drug-row-qty" min="1" step="1" placeholder="SL" value="${initialQty ? escapeHtml(initialQty) : ""}" />
+      <button type="button" class="btn-remove-drug" title="Xóa dòng này">&times;</button>
+    `;
+
+    const sel = row.querySelector(".drug-row-select");
+    const customInput = row.querySelector(".drug-row-custom");
+    const qtyInput = row.querySelector(".drug-row-qty");
+
+    sel.addEventListener("change", () => {
+      const isCustom = sel.value === "__custom__";
+      customInput.classList.toggle("hidden", !isCustom);
+      if (isCustom) {
+        customInput.focus();
+      } else if (sel.value && !qtyInput.value) {
+        qtyInput.focus();
       }
     });
 
-    textareaEl.addEventListener("input", render);
-
-    textareaEl.addEventListener("keydown", (e) => {
-      if (dropdownEl.classList.contains("hidden")) return;
-      const items = dropdownEl.querySelectorAll(".dropdown-item");
-      if (!items.length) return;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        selectedIdx = (selectedIdx + 1) % items.length;
-        items.forEach((el, i) => el.classList.toggle("selected", i === selectedIdx));
-        items[selectedIdx].scrollIntoView({ block: "nearest" });
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        selectedIdx = (selectedIdx - 1 + items.length) % items.length;
-        items.forEach((el, i) => el.classList.toggle("selected", i === selectedIdx));
-        items[selectedIdx].scrollIntoView({ block: "nearest" });
-      } else if ((e.key === "Enter" || e.key === "Tab") && selectedIdx >= 0) {
-        e.preventDefault();
-        insertMedicine(selectedIdx);
-      } else if (e.key === "Escape") {
-        dropdownEl.classList.add("hidden");
+    row.querySelector(".btn-remove-drug").addEventListener("click", () => {
+      row.remove();
+      if (!containerEl.querySelector(".drug-row")) {
+        addDrugRow(containerEl);
       }
     });
 
-    dropdownEl.addEventListener("mousedown", (e) => {
-      const item = e.target.closest(".dropdown-item");
-      if (!item) return;
-      e.preventDefault();
-      insertMedicine(Number(item.dataset.idx));
-    });
+    containerEl.appendChild(row);
+    return row;
+  }
 
-    document.addEventListener("click", (e) => {
-      if (e.target !== textareaEl && !dropdownEl.contains(e.target)) {
-        dropdownEl.classList.add("hidden");
+  function resetDrugRows(containerEl) {
+    containerEl.innerHTML = "";
+    addDrugRow(containerEl);
+  }
+
+  function setDrugRowsFromText(containerEl, rawText, extraNoteWrapEl, extraNoteInputEl) {
+    containerEl.innerHTML = "";
+    const { items, extraNotes } = parseDrugsTextToItems(rawText);
+    if (items.length) {
+      items.forEach((it) => addDrugRow(containerEl, it.name, it.quantity));
+    } else {
+      addDrugRow(containerEl);
+    }
+    if (extraNoteWrapEl && extraNoteInputEl) {
+      if (extraNotes.length) {
+        extraNoteInputEl.value = extraNotes.join("; ");
+        extraNoteWrapEl.classList.remove("hidden");
+      } else {
+        extraNoteInputEl.value = "";
+        extraNoteWrapEl.classList.add("hidden");
+      }
+    }
+  }
+
+  function serializeDrugRows(containerEl, extraNoteInputEl, emptyFallback = "Không") {
+    const lines = [];
+    const rows = containerEl.querySelectorAll(".drug-row");
+    for (const row of rows) {
+      const sel = row.querySelector(".drug-row-select");
+      const customInput = row.querySelector(".drug-row-custom");
+      const qtyInput = row.querySelector(".drug-row-qty");
+      let medName = sel.value === "__custom__" ? cleanSpaces(customInput.value) : cleanSpaces(sel.value);
+      const qty = parseInt(qtyInput.value, 10);
+      if (!medName) continue;
+      if (!qty || qty <= 0) {
+        return { error: `Vui lòng nhập số lượng hợp lệ (> 0) cho thuốc "${medName}"!` };
+      }
+      lines.push(`${medName} x ${qty}`);
+    }
+    if (extraNoteInputEl && extraNoteInputEl.value.trim()) {
+      lines.push(extraNoteInputEl.value.trim());
+    }
+    return { text: lines.length ? lines.join("\n") : emptyFallback };
+  }
+
+  function refreshAllDrugSelects() {
+    document.querySelectorAll(".drug-row-select").forEach((sel) => {
+      const prev = sel.value;
+      if (prev === "__custom__") {
+        sel.innerHTML = buildMedicineOptionsHtml("");
+        sel.value = "__custom__";
+      } else {
+        sel.innerHTML = buildMedicineOptionsHtml(prev);
       }
     });
   }
 
-  // -------------------- Patient Old Record Search & Auto-Fill --------------------
-  function initPatientSearch() {
-    const nameEl = document.getElementById("full_name");
-    const phoneEl = document.getElementById("phone");
-    const btnSearch = document.getElementById("btnSearchPatient");
-    const dropdown = document.getElementById("patientDropdown");
+  // -------------------- Patient Old Record Search & Auto-Fill (Create & Edit) --------------------
+  function attachPatientSearch({ nameId, phoneId, yobId, addressId, btnId, dropdownId }) {
+    const nameEl = document.getElementById(nameId);
+    const phoneEl = document.getElementById(phoneId);
+    const yobEl = document.getElementById(yobId);
+    const addrEl = document.getElementById(addressId);
+    const btnSearch = document.getElementById(btnId);
+    const dropdown = document.getElementById(dropdownId);
+    if (!nameEl || !btnSearch || !dropdown) return;
 
     let currentMatches = [];
 
@@ -355,8 +420,8 @@
       if (!p) return;
       nameEl.value = p.full_name || "";
       phoneEl.value = p.phone || "";
-      document.getElementById("yearOfBirth").value = p.birth_year || 2000;
-      document.getElementById("address").value = p.address || "Không";
+      yobEl.value = p.birth_year || 2000;
+      addrEl.value = p.address || "Không";
       dropdown.classList.add("hidden");
       showToast("Đã điền thông tin bệnh nhân cũ: " + p.full_name, "success");
     });
@@ -365,6 +430,25 @@
       if (e.target !== nameEl && e.target !== btnSearch && !dropdown.contains(e.target)) {
         dropdown.classList.add("hidden");
       }
+    });
+  }
+
+  function initPatientSearch() {
+    attachPatientSearch({
+      nameId: "full_name",
+      phoneId: "phone",
+      yobId: "yearOfBirth",
+      addressId: "address",
+      btnId: "btnSearchPatient",
+      dropdownId: "patientDropdown",
+    });
+    attachPatientSearch({
+      nameId: "editFullName",
+      phoneId: "editPhone",
+      yobId: "editYearOfBirth",
+      addressId: "editAddress",
+      btnId: "btnEditSearchPatient",
+      dropdownId: "editPatientDropdown",
     });
   }
 
@@ -379,6 +463,15 @@
       if (dateEl.value) localStorage.setItem("lastExamineDay", dateEl.value);
     });
 
+    const createDrugRowsEl = document.getElementById("createDrugRows");
+    document.getElementById("btnAddCreateDrugRow").addEventListener("click", () => {
+      const row = addDrugRow(createDrugRowsEl);
+      row.querySelector(".drug-row-select").focus();
+    });
+    document.getElementById("btnClearCreateDrugRows").addEventListener("click", () => {
+      resetDrugRows(createDrugRowsEl);
+    });
+
     function resetFieldsKeepDate() {
       const keepDate = dateEl.value || todayISO();
       form.reset();
@@ -386,7 +479,7 @@
       document.getElementById("yearOfBirth").value = "2000";
       document.getElementById("address").value = "Không";
       document.getElementById("examine").value = "Không";
-      document.getElementById("drug").value = "Không";
+      resetDrugRows(createDrugRowsEl);
       document.getElementById("protocol").value = "Không";
     }
 
@@ -396,6 +489,12 @@
       e.preventDefault();
       if (state.isSubmitting) return;
 
+      const drugSer = serializeDrugRows(createDrugRowsEl, null, "Không");
+      if (drugSer.error) {
+        showToast(drugSer.error, "error");
+        return;
+      }
+
       const payload = {
         visit_date: dateEl.value || todayISO(),
         phone: document.getElementById("phone").value.trim(),
@@ -403,7 +502,7 @@
         birth_year: parseInt(document.getElementById("yearOfBirth").value, 10) || 2000,
         address: document.getElementById("address").value.trim() || "Không",
         symptoms: document.getElementById("examine").value.trim() || "Không",
-        drugs_text: document.getElementById("drug").value.trim() || "Không",
+        drugs_text: drugSer.text,
         protocol: document.getElementById("protocol").value.trim() || "Không",
       };
 
@@ -585,8 +684,14 @@
     document.getElementById("editYearOfBirth").value = v.birth_year || 2000;
     document.getElementById("editAddress").value = v.address || "Không";
     document.getElementById("editExamine").value = v.symptoms || "Không";
-    document.getElementById("editDrug").value = v.drugs_text || "Không";
     document.getElementById("editProtocol").value = v.protocol || "Không";
+    setDrugRowsFromText(
+      document.getElementById("editDrugRows"),
+      v.drugs_text || "Không",
+      document.getElementById("editExtraDrugNoteWrap"),
+      document.getElementById("editExtraDrugNote")
+    );
+    document.getElementById("editPatientDropdown").classList.add("hidden");
     document.getElementById("editModal").classList.remove("hidden");
   }
 
@@ -595,12 +700,28 @@
   }
 
   function initEditModal() {
+    const editDrugRowsEl = document.getElementById("editDrugRows");
+    document.getElementById("btnAddEditDrugRow").addEventListener("click", () => {
+      const row = addDrugRow(editDrugRowsEl);
+      row.querySelector(".drug-row-select").focus();
+    });
+    document.getElementById("btnClearEditDrugRows").addEventListener("click", () => {
+      resetDrugRows(editDrugRowsEl);
+      document.getElementById("editExtraDrugNote").value = "";
+      document.getElementById("editExtraDrugNoteWrap").classList.add("hidden");
+    });
+
     document.getElementById("btnCloseEditModal").addEventListener("click", closeEditModal);
     document.getElementById("btnCancelEdit").addEventListener("click", closeEditModal);
     document.getElementById("editModalBackdrop").addEventListener("click", closeEditModal);
 
     document.getElementById("editForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const drugSer = serializeDrugRows(editDrugRowsEl, document.getElementById("editExtraDrugNote"), "Không");
+      if (drugSer.error) {
+        showToast(drugSer.error, "error");
+        return;
+      }
       const saveBtn = document.getElementById("btnSaveEdit");
       saveBtn.disabled = true;
       try {
@@ -612,7 +733,7 @@
           birth_year: parseInt(document.getElementById("editYearOfBirth").value, 10) || 2000,
           address: document.getElementById("editAddress").value.trim() || "Không",
           symptoms: document.getElementById("editExamine").value.trim() || "Không",
-          drugs_text: document.getElementById("editDrug").value.trim() || "Không",
+          drugs_text: drugSer.text,
           protocol: document.getElementById("editProtocol").value.trim() || "Không",
         };
         await invokeBackend("update_visit", { id, input });
@@ -794,15 +915,25 @@
     document.getElementById("remainderStart").value = firstOfMonth;
     document.getElementById("remainderEnd").value = today;
 
+    const importDrugRowsEl = document.getElementById("importDrugRows");
+    document.getElementById("btnAddImportDrugRow").addEventListener("click", () => {
+      const row = addDrugRow(importDrugRowsEl);
+      row.querySelector(".drug-row-select").focus();
+    });
+
     document.getElementById("btnClearDrugImport").addEventListener("click", () => {
-      document.getElementById("drugImportInputArea").value = "";
+      resetDrugRows(importDrugRowsEl);
     });
 
     document.getElementById("btnSubmitDrugImport").addEventListener("click", async () => {
       const importDate = document.getElementById("drugImportDate").value || todayISO();
-      const rawText = document.getElementById("drugImportInputArea").value.trim();
-      if (!rawText) {
-        showToast("Vui lòng nhập danh sách thuốc trước khi lưu!", "error");
+      const drugSer = serializeDrugRows(importDrugRowsEl, null, "");
+      if (drugSer.error) {
+        showToast(drugSer.error, "error");
+        return;
+      }
+      if (!drugSer.text) {
+        showToast("Vui lòng chọn ít nhất 1 loại thuốc và nhập số lượng trước khi lưu!", "error");
         return;
       }
       const btn = document.getElementById("btnSubmitDrugImport");
@@ -810,9 +941,9 @@
       try {
         const res = await invokeBackend("import_drugs_batch", {
           import_date: importDate,
-          raw_text: rawText,
+          raw_text: drugSer.text,
         });
-        document.getElementById("drugImportInputArea").value = "";
+        resetDrugRows(importDrugRowsEl);
         await loadRecentImports();
         await loadMedicines();
         showToast(`Đã nhập thành công ${res.inserted} dòng thuốc trong 1 giao dịch!`, "success");
@@ -1227,6 +1358,7 @@
 
   async function loadMedicines() {
     state.medicines = (await invokeBackend("list_medicines", {})) || [];
+    refreshAllDrugSelects();
   }
 
   async function bootstrap() {
@@ -1244,9 +1376,8 @@
       await Promise.all([loadLocations(), loadMedicines(), loadSystemInfo()]);
       attachAddressAutocomplete(document.getElementById("address"), document.getElementById("addressDropdown"));
       attachAddressAutocomplete(document.getElementById("editAddress"), document.getElementById("editAddressDropdown"));
-      attachMedicineAutocomplete(document.getElementById("drug"), document.getElementById("drugDropdown"));
-      attachMedicineAutocomplete(document.getElementById("editDrug"), document.getElementById("editDrugDropdown"));
-      attachMedicineAutocomplete(document.getElementById("drugImportInputArea"), document.getElementById("drugImportDropdown"));
+      resetDrugRows(document.getElementById("createDrugRows"));
+      resetDrugRows(document.getElementById("importDrugRows"));
       await loadVisits();
     } catch (err) {
       showToast("Lỗi khởi tạo ứng dụng: " + err.message, "error");

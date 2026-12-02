@@ -35,11 +35,10 @@ Mở phần mềm lên là vào thẳng **Tab 1: Khám Bệnh & Danh Sách**.
 2. **Số điện thoại** và **Họ và tên** (2 ô bắt buộc).
 3. **Năm sinh:** Mặc định `2000`, gõ năm sinh mới đè lên.
 4. **Địa chỉ:** Gõ không dấu vài chữ (ví dụ: `trang dai`, `bien hoa`, `dong nai`, `long thanh`...) rồi bấm **Enter** hoặc click chọn trong danh sách 104 địa danh cũ.
-5. **Thuốc (Rất tiện!):**
-   - Gõ vài chữ tên thuốc (ví dụ: `cefa`, `melo`, `thyro`, `aug`...).
-   - Danh sách thuốc hiện ra -> bấm phím **Mũi tên Lên/Xuống** và nhấn **Enter** (hoặc click chuột).
-   - Phần mềm tự điền sẵn `Cefalexin (viên) x ` -> bạn chỉ việc gõ con số (ví dụ `15`), rồi bấm **Enter xuống dòng** để gõ thuốc tiếp theo.
-   - *Mẹo:* Ghi đúng cấu trúc `Tên thuốc x Số lượng` (mỗi thuốc 1 dòng) để phần mềm tự cộng tổng thuốc cuối tháng/năm chính xác 100%.
+5. **Thuốc (Dạng bảng chuyên nghiệp — Chọn tên + Nhập số lượng):**
+   - Chọn tên thuốc từ danh sách thả xuống (**Tên thuốc**), sau đó gõ con số vào ô **Số lượng** (ví dụ `15`).
+   - Bấm **`+ Thêm thuốc`** để thêm dòng thuốc tiếp theo (hoặc bấm nút **`×`** để bỏ bớt dòng thừa).
+   - Nếu cần kê 1 loại thuốc mới chưa có trong danh mục, chọn mục **`+ Tự nhập tên thuốc khác...`** ở cuối danh sách và gõ tên thuốc mới.
 6. Bấm **Gửi đi** (nút sẽ tự khóa 1 nhịp chống bấm nhầm lưu trùng 2 đơn).
 
 ---
@@ -50,7 +49,10 @@ Ngay phía dưới form nhập là bảng **DANH SÁCH THÔNG TIN** (mỗi trang
 
 - **Tìm nhanh:** Gõ vào ô tìm kiếm (tên không dấu, SĐT, tên phường, tên thuốc đều tìm được ngay lập tức).
 - **Lọc theo ngày:** Chọn ô **Từ** – **Đến** để chỉ xem bệnh nhân trong khoảng ngày muốn xem. Bấm **Hiển thị tất cả dữ liệu** để bỏ lọc.
-- **Sửa dòng bị nhập nhầm:** Bấm nút **Sửa** ở cuối dòng -> bảng sửa hiện lên rõ ràng -> sửa xong bấm **Lưu thay đổi** (tổng thuốc tháng/năm sẽ tự động cập nhật lại đúng theo đơn mới).
+- **Sửa dòng bị nhập nhầm:** Bấm nút **Sửa** ở cuối dòng -> hộp chỉnh sửa hiện lên gồm đầy đủ:
+  - **Tìm kiếm bệnh nhân cũ** (nút **Tìm** ngay cạnh ô Họ và tên, gõ tên không dấu hoặc SĐT để chọn lại bệnh nhân và tự điền SĐT, Năm sinh, Địa chỉ giống hệt lúc nhập mới).
+  - **Bảng chọn thuốc & số lượng** (tự động tách đơn cũ thành từng dòng `[Tên thuốc | Số lượng | ×]`, có nút `+ Thêm thuốc`).
+  - Sửa xong bấm **Lưu thay đổi** (tổng thuốc tháng/năm và file JSON tháng tự động cập nhật lại).
 - **Xóa dòng:** Bấm nút **Xóa** -> xác nhận **OK** (tổng thuốc cũng tự động trừ lại).
 - **Tải hình ảnh từ bảng:** Bấm nút **Tải hình ảnh từ bảng** -> xem trước ảnh nét rõ -> bấm **Tải xuống PNG** (chỉ chụp đúng trang đang xem/lọc, không bị treo máy).
 
@@ -62,11 +64,7 @@ Chuyển sang **Tab 2: Nhập Thuốc & Tồn Kho**:
 
 ### A. Khi có đợt nhập thuốc mới về (Khung bên trái)
 1. Chọn **Ngày nhập thuốc**.
-2. Gõ từng loại thuốc vào ô **Danh sách thuốc nhập** (gõ vài chữ + **Enter** để chọn nhanh, sau đó gõ số lượng, mỗi loại 1 dòng):
-   ```text
-   Cefalexin (viên) x 500
-   Meloxicam (viên) x 300
-   ```
+2. Chọn từng loại **Tên thuốc** trong danh sách thả xuống và nhập **Số lượng nhập** (bấm **`+ Thêm dòng thuốc`** nếu nhập nhiều loại cùng lúc).
 3. Bấm **Nhập thuốc**. Toàn bộ các dòng sẽ được lưu cùng lúc trong 1 giao dịch duy nhất và hiện ngay ở bảng **Lịch sử nhập thuốc gần đây** bên dưới (nếu nhập nhầm có thể bấm **Xóa** ngay dòng đó).
 
 ### B. Xem nhanh thuốc Xuất / Nhập theo khoảng ngày lẻ (Khung bên phải)
