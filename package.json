@@ -1,0 +1,8 @@
+{
+  "name": "clinic-offline-tauri",
+  "version": "1.0.0",
+  "description": "Quan Ly Benh Nhan & Thuoc Offline (Tauri v2 + Rust + SQLite)",
+  "scripts": {
+    "build": "cargo build --release --manifest-path src-tauri/Cargo.toml"
+  }
+}

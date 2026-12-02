@@ -1,0 +1,1121 @@
+use crate::seed::{DEFAULT_LOCATIONS, DEFAULT_MEDICINES};
+use chrono::Local;
+use regex::Regex;
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Serialize)]
+pub struct Location {
+    pub id: i64,
+    pub name: String,
+    pub name_norm: String,
+    pub category: String,
+}
+
+#[derive(Serialize)]
+pub struct Medicine {
+    pub id: i64,
+    pub name: String,
+    pub name_norm: String,
+    pub is_active: i64,
+}
+
+#[derive(Serialize)]
+pub struct Patient {
+    pub id: i64,
+    pub full_name: String,
+    pub phone: String,
+    pub birth_year: i64,
+    pub address: String,
+}
+
+#[derive(Deserialize)]
+pub struct VisitInput {
+    pub visit_date: String,
+    pub phone: String,
+    pub full_name: String,
+    pub birth_year: i64,
+    pub address: String,
+    pub symptoms: String,
+    pub drugs_text: String,
+    pub protocol: String,
+}
+
+#[derive(Serialize)]
+pub struct VisitRow {
+    pub id: i64,
+    pub patient_id: i64,
+    pub visit_date: String,
+    pub phone: String,
+    pub full_name: String,
+    pub birth_year: i64,
+    pub address: String,
+    pub symptoms: String,
+    pub drugs_text: String,
+    pub protocol: String,
+}
+
+#[derive(Serialize)]
+pub struct VisitsPage {
+    pub items: Vec<VisitRow>,
+    pub total: i64,
+}
+
+#[derive(Serialize)]
+pub struct RecentImport {
+    pub id: i64,
+    pub import_date: String,
+    pub medicine_name: String,
+    pub quantity: i64,
+}
+
+#[derive(Serialize)]
+pub struct DrugTotal {
+    pub medicine_id: i64,
+    pub medicine_name: String,
+    pub total_quantity: i64,
+}
+
+#[derive(Serialize)]
+pub struct DrugBalance {
+    pub medicine_id: i64,
+    pub medicine_name: String,
+    pub total_import: i64,
+    pub total_export: i64,
+    pub remainder: i64,
+}
+
+#[derive(Serialize)]
+pub struct SystemInfo {
+    pub engine: String,
+    pub db_path: String,
+    pub patient_count: i64,
+    pub visit_count: i64,
+    pub prescription_count: i64,
+    pub location_count: i64,
+}
+
+#[derive(Serialize)]
+pub struct ImportCSVResult {
+    pub imported: i64,
+    pub skipped: i64,
+}
+
+#[derive(Serialize)]
+pub struct BatchImportResult {
+    pub inserted: i64,
+}
+
+#[derive(Serialize)]
+pub struct BackupResult {
+    pub backup_path: String,
+}
+
+pub struct Store {
+    pub conn: Connection,
+    pub db_path: PathBuf,
+}
+
+fn multi_space_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\s+").unwrap())
+}
+
+fn drug_line_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(.+?)\s+x\s*(\d+)").unwrap())
+}
+
+pub fn clean_spaces(s: &str) -> String {
+    multi_space_re().replace_all(s.trim(), " ").to_string()
+}
+
+pub fn normalize_vi(s: &str) -> String {
+    let replaced = s.replace('đ', "d").replace('Đ', "D");
+    let stripped: String = replaced
+        .nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect();
+    clean_spaces(&stripped).to_lowercase()
+}
+
+pub fn parse_date_to_iso(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Local::now().format("%Y-%m-%d").to_string();
+    }
+    if s.len() >= 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
+        return s[..10].to_string();
+    }
+    if s.contains('/') {
+        let date_part = s.split_whitespace().next().unwrap_or(s);
+        let parts: Vec<&str> = date_part.split('/').collect();
+        if parts.len() == 3 {
+            if let (Ok(d), Ok(m), Ok(mut y)) = (
+                parts[0].parse::<u32>(),
+                parts[1].parse::<u32>(),
+                parts[2].parse::<u32>(),
+            ) {
+                if y < 100 {
+                    y += 2000;
+                }
+                return format!("{:04}-{:02}-{:02}", y, m, d);
+            }
+        }
+    }
+    Local::now().format("%Y-%m-%d").to_string()
+}
+
+fn parse_drug_lines(raw: &str) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    let re = drug_line_re();
+    for line in raw.replace("\r\n", "\n").lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("không")
+            || trimmed.eq_ignore_ascii_case("khong")
+            || trimmed.eq_ignore_ascii_case("k")
+        {
+            continue;
+        }
+        if let Some(caps) = re.captures(trimmed) {
+            let name = clean_spaces(caps.get(1).map(|m| m.as_str()).unwrap_or(""));
+            if let Ok(qty) = caps
+                .get(2)
+                .map(|m| m.as_str())
+                .unwrap_or("0")
+                .parse::<i64>()
+            {
+                if !name.is_empty() && qty > 0 {
+                    out.push((name, qty));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn resolve_db_path(custom_path: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(p) = custom_path {
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        return Ok(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable_dir = dir.join("data");
+            if fs::create_dir_all(&portable_dir).is_ok() {
+                let test_file = portable_dir.join(".write_check");
+                if fs::write(&test_file, b"ok").is_ok() {
+                    let _ = fs::remove_file(&test_file);
+                    return Ok(portable_dir.join("clinic.db"));
+                }
+            }
+        }
+    }
+    let fallback = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ClinicOfflineTauri");
+    fs::create_dir_all(&fallback).map_err(|e| e.to_string())?;
+    Ok(fallback.join("clinic.db"))
+}
+
+impl Store {
+    pub fn open(custom_path: Option<PathBuf>) -> Result<Self, String> {
+        let db_path = resolve_db_path(custom_path)?;
+        let conn = Connection::open(&db_path).map_err(|e| format!("Mở SQLite thất bại: {}", e))?;
+
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
+            ",
+        )
+        .map_err(|e| format!("Cấu hình PRAGMA thất bại: {}", e))?;
+
+        let mut store = Store { conn, db_path };
+        store.migrate_and_seed()?;
+        Ok(store)
+    }
+
+    fn migrate_and_seed(&mut self) -> Result<(), String> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if version >= 1 {
+            return Ok(());
+        }
+
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS locations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                name_norm TEXT NOT NULL,
+                category TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_locations_norm ON locations(name_norm);
+
+            CREATE TABLE IF NOT EXISTS medicines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                name_norm TEXT NOT NULL UNIQUE,
+                is_active INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_medicines_norm ON medicines(name_norm);
+
+            CREATE TABLE IF NOT EXISTS patients (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                full_name_norm TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                birth_year INTEGER NOT NULL DEFAULT 2000,
+                address TEXT NOT NULL DEFAULT 'Không',
+                address_norm TEXT NOT NULL DEFAULT 'khong',
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_patients_phone ON patients(phone);
+            CREATE INDEX IF NOT EXISTS idx_patients_name_norm ON patients(full_name_norm);
+
+            CREATE TABLE IF NOT EXISTS visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                patient_id INTEGER NOT NULL,
+                visit_date TEXT NOT NULL,
+                year_month TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                full_name_norm TEXT NOT NULL,
+                birth_year INTEGER NOT NULL DEFAULT 2000,
+                address TEXT NOT NULL DEFAULT 'Không',
+                address_norm TEXT NOT NULL DEFAULT 'khong',
+                symptoms TEXT NOT NULL DEFAULT 'Không',
+                drugs_text TEXT NOT NULL DEFAULT 'Không',
+                drugs_norm TEXT NOT NULL DEFAULT 'khong',
+                protocol TEXT NOT NULL DEFAULT 'Không',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (patient_id) REFERENCES patients(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_visits_ym ON visits(year_month);
+            CREATE INDEX IF NOT EXISTS idx_visits_name_norm ON visits(full_name_norm);
+            CREATE INDEX IF NOT EXISTS idx_visits_phone ON visits(phone);
+
+            CREATE TABLE IF NOT EXISTS prescription_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                visit_id INTEGER NOT NULL,
+                medicine_id INTEGER NOT NULL,
+                quantity INTEGER NOT NULL,
+                visit_date TEXT NOT NULL,
+                year_month TEXT NOT NULL,
+                FOREIGN KEY (visit_id) REFERENCES visits(id) ON DELETE CASCADE,
+                FOREIGN KEY (medicine_id) REFERENCES medicines(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_presc_date_cover ON prescription_items(visit_date, medicine_id, quantity);
+            CREATE INDEX IF NOT EXISTS idx_presc_visit ON prescription_items(visit_id);
+
+            CREATE TABLE IF NOT EXISTS drug_imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                import_date TEXT NOT NULL,
+                year_month TEXT NOT NULL,
+                medicine_id INTEGER NOT NULL,
+                quantity INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                FOREIGN KEY (medicine_id) REFERENCES medicines(id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_import_date_cover ON drug_imports(import_date, medicine_id, quantity);
+
+            CREATE TABLE IF NOT EXISTS monthly_drug_stats (
+                year_month TEXT NOT NULL,
+                medicine_id INTEGER NOT NULL,
+                total_import INTEGER NOT NULL DEFAULT 0,
+                total_export INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (year_month, medicine_id),
+                FOREIGN KEY (medicine_id) REFERENCES medicines(id)
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_presc_insert AFTER INSERT ON prescription_items
+            BEGIN
+                INSERT INTO monthly_drug_stats(year_month, medicine_id, total_import, total_export)
+                VALUES (NEW.year_month, NEW.medicine_id, 0, NEW.quantity)
+                ON CONFLICT(year_month, medicine_id)
+                DO UPDATE SET total_export = total_export + NEW.quantity;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_presc_delete AFTER DELETE ON prescription_items
+            BEGIN
+                UPDATE monthly_drug_stats
+                SET total_export = total_export - OLD.quantity
+                WHERE year_month = OLD.year_month AND medicine_id = OLD.medicine_id;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_import_insert AFTER INSERT ON drug_imports
+            BEGIN
+                INSERT INTO monthly_drug_stats(year_month, medicine_id, total_import, total_export)
+                VALUES (NEW.year_month, NEW.medicine_id, NEW.quantity, 0)
+                ON CONFLICT(year_month, medicine_id)
+                DO UPDATE SET total_import = total_import + NEW.quantity;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_import_delete AFTER DELETE ON drug_imports
+            BEGIN
+                UPDATE monthly_drug_stats
+                SET total_import = total_import - OLD.quantity
+                WHERE year_month = OLD.year_month AND medicine_id = OLD.medicine_id;
+            END;
+            ",
+        )
+        .map_err(|e| format!("Tạo schema lỗi: {}", e))?;
+
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR IGNORE INTO locations(name, name_norm, category) VALUES (?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for loc in DEFAULT_LOCATIONS {
+                stmt.execute(params![loc.name, normalize_vi(loc.name), loc.category])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR IGNORE INTO medicines(name, name_norm, is_active) VALUES (?1, ?2, 1)")
+                .map_err(|e| e.to_string())?;
+            for m in DEFAULT_MEDICINES {
+                let c = clean_spaces(m);
+                stmt.execute(params![c, normalize_vi(&c)])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute_batch("PRAGMA user_version = 1;")
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn ensure_medicine_tx(tx: &Transaction, name: &str) -> Result<i64, String> {
+        let cleaned = clean_spaces(name);
+        let norm_name = normalize_vi(&cleaned);
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM medicines WHERE name_norm = ?1",
+                params![norm_name],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(id);
+        }
+        tx.execute(
+            "INSERT INTO medicines(name, name_norm, is_active) VALUES (?1, ?2, 1)",
+            params![cleaned, norm_name],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(tx.last_insert_rowid())
+    }
+
+    fn upsert_patient_tx(
+        tx: &Transaction,
+        full_name: &str,
+        phone: &str,
+        birth_year: i64,
+        address: &str,
+    ) -> Result<i64, String> {
+        let name_clean = clean_spaces(full_name);
+        let name_norm = normalize_vi(&name_clean);
+        let phone_clean = phone.trim();
+        let addr_clean = {
+            let c = clean_spaces(address);
+            if c.is_empty() {
+                "Không".to_string()
+            } else {
+                c
+            }
+        };
+        let addr_norm = normalize_vi(&addr_clean);
+
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM patients WHERE phone = ?1 AND full_name_norm = ?2 LIMIT 1",
+                params![phone_clean, name_norm],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        {
+            tx.execute(
+                "UPDATE patients SET full_name = ?1, birth_year = ?2, address = ?3, address_norm = ?4 WHERE id = ?5",
+                params![name_clean, birth_year, addr_clean, addr_norm, id],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(id);
+        }
+
+        tx.execute(
+            "INSERT INTO patients(full_name, full_name_norm, phone, birth_year, address, address_norm) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![name_clean, name_norm, phone_clean, birth_year, addr_clean, addr_norm],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(tx.last_insert_rowid())
+    }
+
+    pub fn list_locations(&self) -> Result<Vec<Location>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, name_norm, category FROM locations ORDER BY id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Location {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    name_norm: row.get(2)?,
+                    category: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_medicines(&self) -> Result<Vec<Medicine>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, name_norm, is_active FROM medicines ORDER BY name ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(Medicine {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    name_norm: row.get(2)?,
+                    is_active: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn add_medicine(&self, name: &str) -> Result<i64, String> {
+        let cleaned = clean_spaces(name);
+        if cleaned.is_empty() {
+            return Err("Tên thuốc không được để trống".into());
+        }
+        let norm_name = normalize_vi(&cleaned);
+        self.conn
+            .execute(
+                "INSERT INTO medicines(name, name_norm, is_active) VALUES (?1, ?2, 1)",
+                params![cleaned, norm_name],
+            )
+            .map_err(|_| format!("Thuốc '{}' đã tồn tại", cleaned))?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn rename_medicine(&self, id: i64, name: &str) -> Result<(), String> {
+        let cleaned = clean_spaces(name);
+        if cleaned.is_empty() {
+            return Err("Tên thuốc không được để trống".into());
+        }
+        self.conn
+            .execute(
+                "UPDATE medicines SET name = ?1, name_norm = ?2 WHERE id = ?3",
+                params![cleaned, normalize_vi(&cleaned), id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn search_patients(&self, query: &str) -> Result<Vec<Patient>, String> {
+        let q_norm = format!("%{}%", normalize_vi(query));
+        let q_raw = format!("%{}%", query.trim());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, full_name, phone, birth_year, address
+                 FROM patients
+                 WHERE full_name_norm LIKE ?1 OR phone LIKE ?2
+                 ORDER BY id DESC
+                 LIMIT 20",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![q_norm, q_raw], |row| {
+                Ok(Patient {
+                    id: row.get(0)?,
+                    full_name: row.get(1)?,
+                    phone: row.get(2)?,
+                    birth_year: row.get(3)?,
+                    address: row.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    fn create_visit_tx(tx: &Transaction, input: &VisitInput) -> Result<i64, String> {
+        let visit_date = parse_date_to_iso(&input.visit_date);
+        let ym = visit_date[..7].to_string();
+        let birth_year = if input.birth_year > 0 { input.birth_year } else { 2000 };
+        let address = if input.address.trim().is_empty() {
+            "Không".to_string()
+        } else {
+            clean_spaces(&input.address)
+        };
+        let symptoms = if input.symptoms.trim().is_empty() {
+            "Không".to_string()
+        } else {
+            input.symptoms.trim().to_string()
+        };
+        let drugs_text = if input.drugs_text.trim().is_empty() {
+            "Không".to_string()
+        } else {
+            input.drugs_text.trim().to_string()
+        };
+        let protocol = if input.protocol.trim().is_empty() {
+            "Không".to_string()
+        } else {
+            input.protocol.trim().to_string()
+        };
+
+        let patient_id = Self::upsert_patient_tx(tx, &input.full_name, &input.phone, birth_year, &address)?;
+        let name_clean = clean_spaces(&input.full_name);
+
+        tx.execute(
+            "INSERT INTO visits(
+                patient_id, visit_date, year_month, phone, full_name, full_name_norm,
+                birth_year, address, address_norm, symptoms, drugs_text, drugs_norm, protocol
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                patient_id,
+                visit_date,
+                ym,
+                input.phone.trim(),
+                name_clean,
+                normalize_vi(&name_clean),
+                birth_year,
+                address,
+                normalize_vi(&address),
+                symptoms,
+                drugs_text,
+                normalize_vi(&drugs_text),
+                protocol
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let visit_id = tx.last_insert_rowid();
+
+        for (med_name, qty) in parse_drug_lines(&drugs_text) {
+            let med_id = Self::ensure_medicine_tx(tx, &med_name)?;
+            tx.execute(
+                "INSERT INTO prescription_items(visit_id, medicine_id, quantity, visit_date, year_month)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![visit_id, med_id, qty, visit_date, ym],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(visit_id)
+    }
+
+    pub fn create_visit(&mut self, input: &VisitInput) -> Result<i64, String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let id = Self::create_visit_tx(&tx, input)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    pub fn update_visit(&mut self, id: i64, input: &VisitInput) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let visit_date = parse_date_to_iso(&input.visit_date);
+        let ym = visit_date[..7].to_string();
+        let birth_year = if input.birth_year > 0 { input.birth_year } else { 2000 };
+        let address = if input.address.trim().is_empty() {
+            "Không".to_string()
+        } else {
+            clean_spaces(&input.address)
+        };
+        let name_clean = clean_spaces(&input.full_name);
+        let symptoms = input.symptoms.trim().to_string();
+        let drugs_text = input.drugs_text.trim().to_string();
+        let protocol = input.protocol.trim().to_string();
+
+        let patient_id = Self::upsert_patient_tx(&tx, &name_clean, &input.phone, birth_year, &address)?;
+
+        tx.execute(
+            "UPDATE visits
+             SET patient_id = ?1, visit_date = ?2, year_month = ?3, phone = ?4, full_name = ?5,
+                 full_name_norm = ?6, birth_year = ?7, address = ?8, address_norm = ?9,
+                 symptoms = ?10, drugs_text = ?11, drugs_norm = ?12, protocol = ?13,
+                 updated_at = datetime('now', 'localtime')
+             WHERE id = ?14",
+            params![
+                patient_id,
+                visit_date,
+                ym,
+                input.phone.trim(),
+                name_clean,
+                normalize_vi(&name_clean),
+                birth_year,
+                address,
+                normalize_vi(&address),
+                symptoms,
+                drugs_text,
+                normalize_vi(&drugs_text),
+                protocol,
+                id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        tx.execute("DELETE FROM prescription_items WHERE visit_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+
+        for (med_name, qty) in parse_drug_lines(&drugs_text) {
+            let med_id = Self::ensure_medicine_tx(&tx, &med_name)?;
+            tx.execute(
+                "INSERT INTO prescription_items(visit_id, medicine_id, quantity, visit_date, year_month)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, med_id, qty, visit_date, ym],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_visit(&mut self, id: i64) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM prescription_items WHERE visit_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM visits WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_visits(
+        &self,
+        query: &str,
+        from_date: &str,
+        to_date: &str,
+        page: i64,
+        page_size: i64,
+    ) -> Result<VisitsPage, String> {
+        let page = if page < 1 { 1 } else { page };
+        let page_size = if page_size < 1 || page_size > 100000 { 50 } else { page_size };
+
+        let mut clauses: Vec<String> = vec!["1=1".to_string()];
+        let mut values: Vec<Value> = Vec::new();
+
+        if !from_date.trim().is_empty() {
+            clauses.push("visit_date >= ?".to_string());
+            values.push(Value::Text(parse_date_to_iso(from_date)));
+        }
+        if !to_date.trim().is_empty() {
+            clauses.push("visit_date <= ?".to_string());
+            values.push(Value::Text(parse_date_to_iso(to_date)));
+        }
+        if !query.trim().is_empty() {
+            let norm = normalize_vi(query);
+            for term in norm.split_whitespace() {
+                let like = format!("%{}%", term);
+                clauses.push(
+                    "(full_name_norm LIKE ? OR phone LIKE ? OR address_norm LIKE ? OR drugs_norm LIKE ? OR symptoms LIKE ?)"
+                        .to_string(),
+                );
+                for _ in 0..5 {
+                    values.push(Value::Text(like.clone()));
+                }
+            }
+        }
+
+        let where_sql = clauses.join(" AND ");
+        let count_sql = format!("SELECT COUNT(*) FROM visits WHERE {}", where_sql);
+        let total: i64 = self
+            .conn
+            .query_row(&count_sql, params_from_iter(values.iter()), |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+
+        let offset = (page - 1) * page_size;
+        let mut list_vals = values;
+        list_vals.push(Value::Integer(page_size));
+        list_vals.push(Value::Integer(offset));
+
+        let list_sql = format!(
+            "SELECT id, patient_id, visit_date, phone, full_name, birth_year, address, symptoms, drugs_text, protocol
+             FROM visits
+             WHERE {}
+             ORDER BY visit_date DESC, id DESC
+             LIMIT ? OFFSET ?",
+            where_sql
+        );
+
+        let mut stmt = self.conn.prepare(&list_sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params_from_iter(list_vals.iter()), |row| {
+                Ok(VisitRow {
+                    id: row.get(0)?,
+                    patient_id: row.get(1)?,
+                    visit_date: row.get(2)?,
+                    phone: row.get(3)?,
+                    full_name: row.get(4)?,
+                    birth_year: row.get(5)?,
+                    address: row.get(6)?,
+                    symptoms: row.get(7)?,
+                    drugs_text: row.get(8)?,
+                    protocol: row.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let items = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        Ok(VisitsPage { items, total })
+    }
+
+    pub fn import_drugs_batch(&mut self, import_date: &str, raw_text: &str) -> Result<i64, String> {
+        let items = parse_drug_lines(raw_text);
+        if items.is_empty() {
+            return Err("Không nhận diện được dòng thuốc hợp lệ (cần dạng: Tên thuốc x Số lượng)".into());
+        }
+        let iso_date = parse_date_to_iso(import_date);
+        let ym = iso_date[..7].to_string();
+
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        for (med_name, qty) in &items {
+            let med_id = Self::ensure_medicine_tx(&tx, med_name)?;
+            tx.execute(
+                "INSERT INTO drug_imports(import_date, year_month, medicine_id, quantity) VALUES (?1, ?2, ?3, ?4)",
+                params![iso_date, ym, med_id, qty],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(items.len() as i64)
+    }
+
+    pub fn list_recent_imports(&self, limit: i64) -> Result<Vec<RecentImport>, String> {
+        let lim = if limit <= 0 || limit > 200 { 40 } else { limit };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT di.id, di.import_date, m.name, di.quantity
+                 FROM drug_imports di
+                 JOIN medicines m ON m.id = di.medicine_id
+                 ORDER BY di.import_date DESC, di.id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![lim], |row| {
+                Ok(RecentImport {
+                    id: row.get(0)?,
+                    import_date: row.get(1)?,
+                    medicine_name: row.get(2)?,
+                    quantity: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn delete_drug_import(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM drug_imports WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn drug_export_totals(&self, start_date: &str, end_date: &str) -> Result<Vec<DrugTotal>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT m.id, m.name, SUM(p.quantity) AS total_qty
+                 FROM prescription_items p
+                 JOIN medicines m ON m.id = p.medicine_id
+                 WHERE p.visit_date BETWEEN ?1 AND ?2
+                 GROUP BY m.id, m.name
+                 ORDER BY total_qty DESC, m.name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![parse_date_to_iso(start_date), parse_date_to_iso(end_date)],
+                |row| {
+                    Ok(DrugTotal {
+                        medicine_id: row.get(0)?,
+                        medicine_name: row.get(1)?,
+                        total_quantity: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn drug_import_totals(&self, start_date: &str, end_date: &str) -> Result<Vec<DrugTotal>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT m.id, m.name, SUM(d.quantity) AS total_qty
+                 FROM drug_imports d
+                 JOIN medicines m ON m.id = d.medicine_id
+                 WHERE d.import_date BETWEEN ?1 AND ?2
+                 GROUP BY m.id, m.name
+                 ORDER BY total_qty DESC, m.name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                params![parse_date_to_iso(start_date), parse_date_to_iso(end_date)],
+                |row| {
+                    Ok(DrugTotal {
+                        medicine_id: row.get(0)?,
+                        medicine_name: row.get(1)?,
+                        total_quantity: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn drug_remainder(&self, start_date: &str, end_date: &str) -> Result<Vec<DrugBalance>, String> {
+        let s = parse_date_to_iso(start_date);
+        let e = parse_date_to_iso(end_date);
+        let mut stmt = self
+            .conn
+            .prepare(
+                "WITH imp AS (
+                    SELECT medicine_id, SUM(quantity) AS total_in
+                    FROM drug_imports
+                    WHERE import_date BETWEEN ?1 AND ?2
+                    GROUP BY medicine_id
+                 ),
+                 exp AS (
+                    SELECT medicine_id, SUM(quantity) AS total_out
+                    FROM prescription_items
+                    WHERE visit_date BETWEEN ?3 AND ?4
+                    GROUP BY medicine_id
+                 )
+                 SELECT
+                    m.id,
+                    m.name,
+                    COALESCE(imp.total_in, 0) AS total_in,
+                    COALESCE(exp.total_out, 0) AS total_out,
+                    COALESCE(imp.total_in, 0) - COALESCE(exp.total_out, 0) AS remainder
+                 FROM medicines m
+                 LEFT JOIN imp ON imp.medicine_id = m.id
+                 LEFT JOIN exp ON exp.medicine_id = m.id
+                 WHERE COALESCE(imp.total_in, 0) > 0 OR COALESCE(exp.total_out, 0) > 0
+                 ORDER BY m.name ASC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map(params![s, e, s, e], |row| {
+                Ok(DrugBalance {
+                    medicine_id: row.get(0)?,
+                    medicine_name: row.get(1)?,
+                    total_import: row.get(2)?,
+                    total_export: row.get(3)?,
+                    remainder: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())
+    }
+
+    pub fn drug_period_report(&self, mode: &str, period: &str) -> Result<Vec<DrugBalance>, String> {
+        if mode == "year" {
+            let start_ym = format!("{}-01", period);
+            let end_ym = format!("{}-12", period);
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT
+                        m.id,
+                        m.name,
+                        SUM(s.total_import) AS total_in,
+                        SUM(s.total_export) AS total_out,
+                        SUM(s.total_import - s.total_export) AS remainder
+                     FROM monthly_drug_stats s
+                     JOIN medicines m ON m.id = s.medicine_id
+                     WHERE s.year_month BETWEEN ?1 AND ?2
+                     GROUP BY m.id, m.name
+                     HAVING total_in > 0 OR total_out > 0
+                     ORDER BY total_out DESC, m.name ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![start_ym, end_ym], |row| {
+                    Ok(DrugBalance {
+                        medicine_id: row.get(0)?,
+                        medicine_name: row.get(1)?,
+                        total_import: row.get(2)?,
+                        total_export: row.get(3)?,
+                        remainder: row.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT
+                        m.id,
+                        m.name,
+                        s.total_import,
+                        s.total_export,
+                        s.total_import - s.total_export AS remainder
+                     FROM monthly_drug_stats s
+                     JOIN medicines m ON m.id = s.medicine_id
+                     WHERE s.year_month = ?1 AND (s.total_import > 0 OR s.total_export > 0)
+                     ORDER BY s.total_export DESC, m.name ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![period], |row| {
+                    Ok(DrugBalance {
+                        medicine_id: row.get(0)?,
+                        medicine_name: row.get(1)?,
+                        total_import: row.get(2)?,
+                        total_export: row.get(3)?,
+                        remainder: row.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn rebuild_monthly_stats(&mut self) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "
+            DELETE FROM monthly_drug_stats;
+            INSERT INTO monthly_drug_stats(year_month, medicine_id, total_import, total_export)
+            SELECT year_month, medicine_id, SUM(quantity), 0
+            FROM drug_imports
+            GROUP BY year_month, medicine_id;
+
+            INSERT INTO monthly_drug_stats(year_month, medicine_id, total_import, total_export)
+            SELECT year_month, medicine_id, 0, SUM(quantity)
+            FROM prescription_items
+            GROUP BY year_month, medicine_id
+            ON CONFLICT(year_month, medicine_id)
+            DO UPDATE SET total_export = excluded.total_export;
+            ",
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn import_visits_csv(&mut self, csv_text: &str) -> Result<ImportCSVResult, String> {
+        let cleaned = csv_text.trim_start_matches('\u{feff}');
+        let mut rdr = csv::ReaderBuilder::new()
+            .has_headers(false)
+            .flexible(true)
+            .from_reader(cleaned.as_bytes());
+
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let mut imported = 0i64;
+        let mut skipped = 0i64;
+
+        for (idx, rec_res) in rdr.records().enumerate() {
+            let rec = match rec_res {
+                Ok(r) => r,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            if rec.len() < 3 {
+                skipped += 1;
+                continue;
+            }
+            let get_col = |i: usize| rec.get(i).unwrap_or("").trim().to_string();
+            if idx == 0 {
+                let c0 = normalize_vi(&get_col(0));
+                let c2 = normalize_vi(&get_col(2));
+                if c0.contains("ngay") || c2.contains("ho va ten") {
+                    continue;
+                }
+            }
+            let phone = get_col(1);
+            let full_name = get_col(2);
+            if phone.is_empty() && full_name.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let birth_year = get_col(3).parse::<i64>().unwrap_or(2000);
+            let input = VisitInput {
+                visit_date: get_col(0),
+                phone,
+                full_name,
+                birth_year,
+                address: get_col(4),
+                symptoms: get_col(5),
+                drugs_text: get_col(6),
+                protocol: get_col(7),
+            };
+            Self::create_visit_tx(&tx, &input)?;
+            imported += 1;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(ImportCSVResult { imported, skipped })
+    }
+
+    pub fn backup_database(&self) -> Result<BackupResult, String> {
+        let backup_dir = self
+            .db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("backups");
+        fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        let filename = format!("clinic_backup_{}.db", Local::now().format("%Y%m%d_%H%M%S"));
+        let dest = backup_dir.join(filename);
+        let dest_str = dest.to_string_lossy().replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{}';", dest_str))
+            .map_err(|e| e.to_string())?;
+        Ok(BackupResult {
+            backup_path: dest.to_string_lossy().to_string(),
+        })
+    }
+
+    pub fn system_info(&self) -> Result<SystemInfo, String> {
+        let patient_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM patients", [], |r| r.get(0))
+            .unwrap_or(0);
+        let visit_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM visits", [], |r| r.get(0))
+            .unwrap_or(0);
+        let prescription_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM prescription_items", [], |r| r.get(0))
+            .unwrap_or(0);
+        let location_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM locations", [], |r| r.get(0))
+            .unwrap_or(0);
+        Ok(SystemInfo {
+            engine: "Tauri v2 + Rust SQLite Static (Phương án B)".to_string(),
+            db_path: self.db_path.to_string_lossy().to_string(),
+            patient_count,
+            visit_count,
+            prescription_count,
+            location_count,
+        })
+    }
+}

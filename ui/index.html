@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quản Lý Bệnh Nhân &amp; Thuốc — Offline</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand-badge">OFFLINE</div>
+      <div>
+        <h1>Quản Lý Bệnh Nhân &amp; Thuốc</h1>
+        <p class="subtitle" id="runtimeInfo">SQLite cục bộ • Tốc độ cao • Không cần Internet</p>
+      </div>
+    </div>
+    <nav class="main-tabs" role="tablist">
+      <button class="tab-btn active" data-tab="tab-patients" type="button">1. Khám Bệnh &amp; Danh Sách</button>
+      <button class="tab-btn" data-tab="tab-drugs" type="button">2. Nhập Thuốc &amp; Tồn Kho</button>
+      <button class="tab-btn" data-tab="tab-reports" type="button">3. Báo Cáo Tháng / Năm</button>
+      <button class="tab-btn" data-tab="tab-settings" type="button">4. Danh Mục &amp; Dữ Liệu</button>
+    </nav>
+  </header>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <main class="container">
+    <!-- ==================== TAB 1: KHÁM BỆNH & DANH SÁCH ==================== -->
+    <section id="tab-patients" class="tab-panel active">
+      <div class="card">
+        <div class="card-header">
+          <h2>NHẬP THÔNG TIN</h2>
+          <span class="hint-pill">Tự lưu ngày khám • Chống gửi trùng</span>
+        </div>
+        <form id="patientForm" autocomplete="off">
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="examineDay">Ngày khám <span class="req">*</span></label>
+              <input type="date" id="examineDay" name="examineDay" required />
+            </div>
+
+            <div class="form-group">
+              <label for="phone">Số điện thoại <span class="req">*</span></label>
+              <input type="tel" id="phone" name="phone" placeholder="Điền số điện thoại" required />
+            </div>
+
+            <div class="form-group col-span-2">
+              <label for="full_name">Họ và tên người khám <span class="req">*</span></label>
+              <div class="input-with-btn autocomplete-wrap">
+                <input type="text" id="full_name" name="full_name" placeholder="Điền họ và tên người khám (gõ tên hoặc SĐT để tìm BN cũ)" required />
+                <button type="button" id="btnSearchPatient" class="btn btn-secondary">Tìm</button>
+                <div id="patientDropdown" class="dropdown-list hidden"></div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="yearOfBirth">Năm sinh</label>
+              <input type="number" id="yearOfBirth" name="yearOfBirth" placeholder="Năm sinh" value="2000" min="1900" max="2100" />
+            </div>
+
+            <div class="form-group col-span-2">
+              <label for="address">Địa chỉ <span class="sub-label">(63 tỉnh thành cũ &amp; Đồng Nai / Biên Hòa trước 2025)</span></label>
+              <div class="autocomplete-wrap">
+                <input type="text" id="address" name="address" placeholder="Nhập địa chỉ (gõ không dấu: bien hoa, trang dai...)" value="Không" />
+                <div id="addressDropdown" class="dropdown-list hidden"></div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="protocol">Phác đồ điều trị</label>
+              <input type="text" id="protocol" name="protocol" placeholder="Nhập phác đồ điều trị" value="Không" />
+            </div>
+
+            <div class="form-group col-span-2">
+              <label for="examine">Khám bệnh</label>
+              <textarea id="examine" name="examine" rows="4" placeholder="Mô tả triệu chứng">Không</textarea>
+            </div>
+
+            <div class="form-group col-span-2">
+              <label for="drug">Thuốc <span class="sub-label">(Gõ tên thuốc -> Enter/Click để chọn nhanh, mỗi thuốc 1 dòng dạng: Tên thuốc x SL)</span></label>
+              <div class="autocomplete-wrap">
+                <textarea id="drug" name="drug" rows="5" placeholder="Nhập thuốc (VD: Cefalexin (viên) x 15)">Không</textarea>
+                <div id="drugDropdown" class="dropdown-list hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" id="btnSubmitForm" class="btn btn-primary">Gửi đi</button>
+            <button type="button" id="btnResetForm" class="btn btn-outline">Xóa các trường</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>DANH SÁCH THÔNG TIN</h2>
+          <div class="stats-inline" id="tableSummary">Đang tải...</div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-search">
+            <input type="text" id="tableSearch" placeholder="Tìm theo tên (không dấu được), SĐT, địa chỉ, thuốc..." />
+          </div>
+          <div class="toolbar-dates">
+            <label>Từ <input type="date" id="filterFromDate" /></label>
+            <label>Đến <input type="date" id="filterToDate" /></label>
+            <button type="button" id="btnClearFilter" class="btn btn-outline btn-sm">Hiển thị tất cả dữ liệu</button>
+          </div>
+          <div class="toolbar-actions">
+            <select id="pageSizeSelect" title="Số dòng mỗi trang">
+              <option value="25">25 dòng/trang</option>
+              <option value="50" selected>50 dòng/trang</option>
+              <option value="100">100 dòng/trang</option>
+            </select>
+            <button type="button" id="btnExportImage" class="btn btn-secondary btn-sm">Tải hình ảnh từ bảng</button>
+            <button type="button" id="btnExportCSV" class="btn btn-outline btn-sm">Xuất CSV</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table id="visitsTable">
+            <thead>
+              <tr>
+                <th class="col-stt">STT</th>
+                <th class="col-date">Ngày khám</th>
+                <th class="col-phone">Số điện thoại</th>
+                <th class="col-name">Họ và tên</th>
+                <th class="col-yob">Năm sinh</th>
+                <th class="col-addr">Địa chỉ</th>
+                <th class="col-exam">Khám bệnh</th>
+                <th class="col-drug">Thuốc</th>
+                <th class="col-proto">Phác đồ</th>
+                <th class="col-act">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="visitsTbody">
+              <tr><td colspan="10" class="empty-cell">Đang tải dữ liệu...</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar">
+          <button type="button" id="btnPrevPage" class="btn btn-outline btn-sm">&laquo; Trang trước</button>
+          <span id="pageIndicator">Trang 1 / 1</span>
+          <button type="button" id="btnNextPage" class="btn btn-outline btn-sm">Trang sau &raquo;</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: NHẬP THUỐC & TỒN KHO ==================== -->
+    <section id="tab-drugs" class="tab-panel">
+      <div class="two-col-grid">
+        <!-- Cột trái: Nhập thuốc theo ngày -->
+        <div class="card">
+          <div class="card-header">
+            <h2>NHẬP THUỐC THEO NGÀY</h2>
+            <span class="hint-pill">Lưu 1 Transaction duy nhất</span>
+          </div>
+          <div class="form-group">
+            <label for="drugImportDate">Ngày nhập thuốc</label>
+            <input type="date" id="drugImportDate" />
+          </div>
+          <div class="form-group">
+            <label for="drugImportInputArea">Danh sách thuốc nhập <span class="sub-label">(Mỗi dòng: Tên thuốc x Số lượng)</span></label>
+            <div class="autocomplete-wrap">
+              <textarea id="drugImportInputArea" rows="6" placeholder="VD:&#10;Cefalexin (viên) x 500&#10;Meloxicam (viên) x 300"></textarea>
+              <div id="drugImportDropdown" class="dropdown-list hidden"></div>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" id="btnSubmitDrugImport" class="btn btn-primary">Nhập thuốc</button>
+            <button type="button" id="btnClearDrugImport" class="btn btn-outline">Xóa ô nhập</button>
+          </div>
+
+          <hr class="divider" />
+          <h3 class="sub-heading">Lịch sử nhập thuốc gần đây</h3>
+          <div class="table-wrap compact-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ngày nhập</th>
+                  <th>Tên thuốc</th>
+                  <th class="num">Số lượng</th>
+                  <th>Xóa</th>
+                </tr>
+              </thead>
+              <tbody id="recentImportsTbody">
+                <tr><td colspan="4" class="empty-cell">Chưa có dữ liệu nhập thuốc</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Cột phải: Tra cứu Xuất / Nhập theo khoảng ngày -->
+        <div class="card">
+          <div class="card-header">
+            <h2>TRA CỨU THUỐC XUẤT &amp; NHẬP THEO NGÀY</h2>
+          </div>
+
+          <div class="date-range-row">
+            <div class="form-group">
+              <label for="drugRangeStart">Từ ngày</label>
+              <input type="date" id="drugRangeStart" />
+            </div>
+            <div class="form-group">
+              <label for="drugRangeEnd">Đến ngày</label>
+              <input type="date" id="drugRangeEnd" />
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" id="btnCalcExportTotal" class="btn btn-primary">Tính tổng thuốc xuất</button>
+            <button type="button" id="btnCalcExportList" class="btn btn-secondary">Xem chi tiết lượt xuất</button>
+            <button type="button" id="btnCalcImportTotal" class="btn btn-outline">Xem nhập thuốc theo ngày</button>
+          </div>
+
+          <div id="drugRangeResultBox" class="result-panel">
+            <p class="muted">Chọn khoảng ngày rồi bấm nút để tính toán tức thì từ SQLite Index.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tính phần dư tồn kho (Nhập - Xuất) -->
+      <div class="card">
+        <div class="card-header">
+          <h2>TÍNH PHẦN DƯ TỒN KHO (NHẬP - XUẤT)</h2>
+          <span class="hint-pill">1 truy vấn SQL đồng bộ • Không lệch số</span>
+        </div>
+        <div class="date-range-row inline-action">
+          <div class="form-group">
+            <label for="remainderStart">Từ ngày</label>
+            <input type="date" id="remainderStart" />
+          </div>
+          <div class="form-group">
+            <label for="remainderEnd">Đến ngày</label>
+            <input type="date" id="remainderEnd" />
+          </div>
+          <div class="form-group align-end">
+            <button type="button" id="btnCalcRemainder" class="btn btn-primary">Tính tổng &amp; Phần dư</button>
+          </div>
+        </div>
+
+        <div class="three-col-grid">
+          <div class="summary-box">
+            <h3>Phần nhập thuốc</h3>
+            <div id="remainderImportList" class="mini-list muted">Chưa tính</div>
+          </div>
+          <div class="summary-box">
+            <h3>Phần xuất thuốc</h3>
+            <div id="remainderExportList" class="mini-list muted">Chưa tính</div>
+          </div>
+          <div class="summary-box highlight-box">
+            <h3>Phần dư (Nhập - Xuất)</h3>
+            <div id="remainderDiffList" class="mini-list muted">Chưa tính</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: BÁO CÁO THÁNG / NĂM ==================== -->
+    <section id="tab-reports" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>BÁO CÁO TỔNG THUỐC THEO THÁNG &amp; CẢ NĂM</h2>
+          <span class="hint-pill">Đọc trực tiếp bảng tổng hợp SQLite (&lt; 1ms)</span>
+        </div>
+
+        <div class="report-controls">
+          <div class="form-group">
+            <label for="reportMode">Chế độ báo cáo</label>
+            <select id="reportMode">
+              <option value="month">Theo Tháng</option>
+              <option value="year">Theo Cả Năm</option>
+            </select>
+          </div>
+          <div class="form-group" id="reportMonthWrap">
+            <label for="reportMonth">Chọn tháng</label>
+            <input type="month" id="reportMonth" />
+          </div>
+          <div class="form-group hidden" id="reportYearWrap">
+            <label for="reportYear">Chọn năm</label>
+            <input type="number" id="reportYear" min="2020" max="2100" />
+          </div>
+          <div class="form-group align-end">
+            <button type="button" id="btnLoadReport" class="btn btn-primary">Xem báo cáo</button>
+            <button type="button" id="btnExportReportCSV" class="btn btn-outline">Xuất CSV</button>
+            <button type="button" id="btnRebuildStats" class="btn btn-secondary" title="Tính lại toàn bộ bảng tổng hợp từ dữ liệu gốc">Đối soát lại tổng hợp</button>
+          </div>
+        </div>
+
+        <div class="kpi-row" id="reportKpis">
+          <div class="kpi-card">
+            <div class="kpi-label">Số loại thuốc phát sinh</div>
+            <div class="kpi-value" id="kpiMedCount">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Tổng số lượng Nhập</div>
+            <div class="kpi-value text-green" id="kpiTotalIn">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Tổng số lượng Xuất</div>
+            <div class="kpi-value text-blue" id="kpiTotalOut">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Chênh lệch (Nhập - Xuất)</div>
+            <div class="kpi-value" id="kpiBalance">0</div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="col-stt">STT</th>
+                <th>Tên thuốc</th>
+                <th class="num">Tổng nhập</th>
+                <th class="num">Tổng xuất</th>
+                <th class="num">Chênh lệch (Dư)</th>
+              </tr>
+            </thead>
+            <tbody id="reportTbody">
+              <tr><td colspan="5" class="empty-cell">Chọn tháng hoặc năm rồi bấm "Xem báo cáo"</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: DANH MỤC & DỮ LIỆU ==================== -->
+    <section id="tab-settings" class="tab-panel">
+      <div class="two-col-grid">
+        <!-- Import CSV & Sao lưu -->
+        <div class="card">
+          <div class="card-header">
+            <h2>SAO LƯU &amp; NHẬP DỮ LIỆU CŨ (GOOGLE SHEET)</h2>
+          </div>
+
+          <div class="db-info-box" id="dbInfoBox">
+            <div><strong>Đường dẫn Database:</strong> <span id="infoDbPath">-</span></div>
+            <div><strong>Tổng bệnh nhân:</strong> <span id="infoPatientCount">0</span> | <strong>Tổng lượt khám:</strong> <span id="infoVisitCount">0</span></div>
+            <div><strong>Tổng dòng thuốc kê:</strong> <span id="infoPrescCount">0</span> | <strong>Địa danh cũ:</strong> <span id="infoLocCount">104</span></div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" id="btnBackupNow" class="btn btn-primary">Sao lưu Database ngay</button>
+            <button type="button" id="btnExportAllCSV" class="btn btn-outline">Xuất toàn bộ ra CSV</button>
+          </div>
+
+          <hr class="divider" />
+          <h3 class="sub-heading">Import dữ liệu từ Google Sheet (File CSV)</h3>
+          <p class="muted small-text">
+            Trên Google Sheet cũ: chọn <strong>Tệp &gt; Tải xuống &gt; Giá trị được phân cách bằng dấu phẩy (.csv)</strong> (đúng 8 cột: Ngày khám, SĐT, Họ tên, Năm sinh, Địa chỉ, Khám bệnh, Thuốc, Phác đồ), rồi chọn file bên dưới. Hệ thống tự chuẩn hóa dấu cách thừa trong tên thuốc và tính sẵn báo cáo tháng/năm.
+          </p>
+          <div class="import-box">
+            <input type="file" id="csvFileInput" accept=".csv,.txt" />
+            <button type="button" id="btnImportCSV" class="btn btn-secondary">Nhập dữ liệu CSV</button>
+          </div>
+          <div id="importResult" class="muted small-text"></div>
+        </div>
+
+        <!-- Quản lý danh mục thuốc -->
+        <div class="card">
+          <div class="card-header">
+            <h2>QUẢN LÝ DANH MỤC THUỐC</h2>
+            <span class="hint-pill">Tự thêm thuốc mới không cần sửa code</span>
+          </div>
+          <div class="inline-add-row">
+            <input type="text" id="newMedName" placeholder="Tên thuốc mới (VD: Paracetamol 500 mg (viên))" />
+            <button type="button" id="btnAddMedicine" class="btn btn-primary">Thêm thuốc</button>
+          </div>
+          <div class="table-wrap compact-table tall-table">
+            <table>
+              <thead>
+                <tr>
+                  <th class="col-stt">STT</th>
+                  <th>Tên thuốc chuẩn hóa</th>
+                  <th class="col-act">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="medicinesTbody">
+                <tr><td colspan="3" class="empty-cell">Đang tải danh mục thuốc...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== MODAL SỬA LƯỢT KHÁM ==================== -->
+  <div id="editModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="editModalBackdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Chỉnh sửa thông tin khám bệnh</h3>
+        <button type="button" class="btn-icon" id="btnCloseEditModal">&times;</button>
+      </div>
+      <form id="editForm" autocomplete="off">
+        <input type="hidden" id="editVisitId" />
+        <div class="form-grid">
+          <div class="form-group">
+            <label for="editExamineDay">Ngày khám</label>
+            <input type="date" id="editExamineDay" required />
+          </div>
+          <div class="form-group">
+            <label for="editPhone">Số điện thoại</label>
+            <input type="tel" id="editPhone" required />
+          </div>
+          <div class="form-group col-span-2">
+            <label for="editFullName">Họ và tên</label>
+            <input type="text" id="editFullName" required />
+          </div>
+          <div class="form-group">
+            <label for="editYearOfBirth">Năm sinh</label>
+            <input type="number" id="editYearOfBirth" min="1900" max="2100" />
+          </div>
+          <div class="form-group col-span-2">
+            <label for="editAddress">Địa chỉ</label>
+            <div class="autocomplete-wrap">
+              <input type="text" id="editAddress" />
+              <div id="editAddressDropdown" class="dropdown-list hidden"></div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="editProtocol">Phác đồ điều trị</label>
+            <input type="text" id="editProtocol" />
+          </div>
+          <div class="form-group col-span-2">
+            <label for="editExamine">Khám bệnh</label>
+            <textarea id="editExamine" rows="3"></textarea>
+          </div>
+          <div class="form-group col-span-2">
+            <label for="editDrug">Thuốc</label>
+            <div class="autocomplete-wrap">
+              <textarea id="editDrug" rows="5"></textarea>
+              <div id="editDrugDropdown" class="dropdown-list hidden"></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="btnCancelEdit">Hủy</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveEdit">Lưu thay đổi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL XEM & TẢI ẢNH BẢNG ==================== -->
+  <div id="imageModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="imageModalBackdrop"></div>
+    <div class="modal-content modal-wide">
+      <div class="modal-header">
+        <h3>Hình ảnh danh sách khám bệnh (Trang hiện tại)</h3>
+        <button type="button" class="btn-icon" id="btnCloseImageModal">&times;</button>
+      </div>
+      <div class="image-preview-wrap">
+        <img id="exportedTableImg" alt="Thông tin bệnh nhân" />
+      </div>
+      <div class="modal-footer">
+        <a id="btnDownloadImage" class="btn btn-primary" download="danh_sach_benh_nhan.png">Tải xuống PNG</a>
+        <button type="button" class="btn btn-outline" id="btnDoneImageModal">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
