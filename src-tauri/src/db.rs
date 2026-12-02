@@ -93,10 +93,65 @@ pub struct DrugBalance {
 pub struct SystemInfo {
     pub engine: String,
     pub db_path: String,
+    pub json_dir: String,
+    pub json_file_count: usize,
     pub patient_count: i64,
     pub visit_count: i64,
     pub prescription_count: i64,
     pub location_count: i64,
+}
+
+#[derive(Serialize)]
+pub struct SyncJsonResult {
+    pub files_written: usize,
+}
+
+fn deserialize_birth_year<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::Number(n) => Ok(n.as_i64().filter(|&x| x > 0).unwrap_or(2000)),
+        serde_json::Value::String(s) => Ok(s.trim().parse::<i64>().ok().filter(|&x| x > 0).unwrap_or(2000)),
+        _ => Ok(2000),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct JsonVisitRecord {
+    visit_date: String,
+    phone: String,
+    full_name: String,
+    #[serde(deserialize_with = "deserialize_birth_year")]
+    birth_year: i64,
+    address: String,
+    symptoms: String,
+    drugs_text: String,
+    protocol: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MonthlyVisitsFile {
+    year_month: String,
+    count: usize,
+    updated_at: String,
+    visits: Vec<JsonVisitRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct JsonDrugImportRecord {
+    import_date: String,
+    medicine_name: String,
+    quantity: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MonthlyImportsFile {
+    year_month: String,
+    count: usize,
+    updated_at: String,
+    imports: Vec<JsonDrugImportRecord>,
 }
 
 #[derive(Serialize)]
@@ -125,9 +180,17 @@ fn multi_space_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\s+").unwrap())
 }
 
-fn drug_line_re() -> &'static Regex {
+fn drug_global_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)^(.+?)\s+x\s*(\d+)").unwrap())
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)([^\n]+?)\s+x\s*(\d+)(?:\s*(?:viên|vien|gói|goi|chai|cuộn|cuon|tuýp|tuyp|ống|ong|hộp|hop|lọ|lo|v)\b)?")
+            .unwrap()
+    })
+}
+
+fn leading_sep_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[\s,;:\-/\.\+]+").unwrap())
 }
 
 pub fn clean_spaces(s: &str) -> String {
@@ -172,7 +235,8 @@ pub fn parse_date_to_iso(raw: &str) -> String {
 
 fn parse_drug_lines(raw: &str) -> Vec<(String, i64)> {
     let mut out = Vec::new();
-    let re = drug_line_re();
+    let re = drug_global_re();
+    let sep = leading_sep_re();
     for line in raw.replace("\r\n", "\n").lines() {
         let trimmed = line.trim();
         if trimmed.is_empty()
@@ -182,15 +246,24 @@ fn parse_drug_lines(raw: &str) -> Vec<(String, i64)> {
         {
             continue;
         }
-        if let Some(caps) = re.captures(trimmed) {
-            let name = clean_spaces(caps.get(1).map(|m| m.as_str()).unwrap_or(""));
+        for caps in re.captures_iter(trimmed) {
+            let raw_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let stripped = sep.replace(raw_name, "");
+            let name = clean_spaces(&stripped);
+            if name.is_empty()
+                || name.eq_ignore_ascii_case("không")
+                || name.eq_ignore_ascii_case("khong")
+                || name.eq_ignore_ascii_case("k")
+            {
+                continue;
+            }
             if let Ok(qty) = caps
                 .get(2)
                 .map(|m| m.as_str())
                 .unwrap_or("0")
                 .parse::<i64>()
             {
-                if !name.is_empty() && qty > 0 {
+                if qty > 0 {
                     out.push((name, qty));
                 }
             }
@@ -244,6 +317,7 @@ impl Store {
 
         let mut store = Store { conn, db_path };
         store.migrate_and_seed()?;
+        store.bootstrap_from_json_if_empty()?;
         Ok(store)
     }
 
@@ -629,10 +703,13 @@ impl Store {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         let id = Self::create_visit_tx(&tx, input)?;
         tx.commit().map_err(|e| e.to_string())?;
+        let ym = parse_date_to_iso(&input.visit_date)[..7].to_string();
+        let _ = self.sync_visit_month_json(&ym);
         Ok(id)
     }
 
     pub fn update_visit(&mut self, id: i64, input: &VisitInput) -> Result<(), String> {
+        let old_ym = self.get_visit_ym(id);
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         let visit_date = parse_date_to_iso(&input.visit_date);
         let ym = visit_date[..7].to_string();
@@ -689,16 +766,26 @@ impl Store {
         }
 
         tx.commit().map_err(|e| e.to_string())?;
+        let _ = self.sync_visit_month_json(&ym);
+        if let Some(oym) = old_ym {
+            if oym != ym {
+                let _ = self.sync_visit_month_json(&oym);
+            }
+        }
         Ok(())
     }
 
     pub fn delete_visit(&mut self, id: i64) -> Result<(), String> {
+        let old_ym = self.get_visit_ym(id);
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM prescription_items WHERE visit_id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM visits WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
+        if let Some(oym) = old_ym {
+            let _ = self.sync_visit_month_json(&oym);
+        }
         Ok(())
     }
 
@@ -798,6 +885,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        let _ = self.sync_import_month_json(&ym);
         Ok(items.len() as i64)
     }
 
@@ -827,9 +915,13 @@ impl Store {
     }
 
     pub fn delete_drug_import(&self, id: i64) -> Result<(), String> {
+        let old_ym = self.get_import_ym(id);
         self.conn
             .execute("DELETE FROM drug_imports WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        if let Some(oym) = old_ym {
+            let _ = self.sync_import_month_json(&oym);
+        }
         Ok(())
     }
 
@@ -1071,7 +1163,286 @@ impl Store {
             imported += 1;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        let _ = self.sync_all_json();
         Ok(ImportCSVResult { imported, skipped })
+    }
+
+    pub fn json_base_dir(&self) -> PathBuf {
+        self.db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("json")
+    }
+
+    fn get_visit_ym(&self, id: i64) -> Option<String> {
+        self.conn
+            .query_row("SELECT year_month FROM visits WHERE id = ?1", params![id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    fn get_import_ym(&self, id: i64) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT year_month FROM drug_imports WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    fn atomic_write_json<T: Serialize>(dest: &PathBuf, value: &T) -> Result<(), String> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+        let tmp = dest.with_extension("json.tmp");
+        fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn sync_visit_month_json(&self, year_month: &str) -> Result<(), String> {
+        if year_month.len() < 7 {
+            return Ok(());
+        }
+        let year = &year_month[..4];
+        let dest = self
+            .json_base_dir()
+            .join(year)
+            .join(format!("{}.json", year_month));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT visit_date, phone, full_name, birth_year, address, symptoms, drugs_text, protocol
+                 FROM visits
+                 WHERE year_month = ?1
+                 ORDER BY visit_date ASC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![year_month], |r| {
+                Ok(JsonVisitRecord {
+                    visit_date: r.get(0)?,
+                    phone: r.get(1)?,
+                    full_name: r.get(2)?,
+                    birth_year: r.get(3)?,
+                    address: r.get(4)?,
+                    symptoms: r.get(5)?,
+                    drugs_text: r.get(6)?,
+                    protocol: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let visits: Vec<JsonVisitRecord> =
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        if visits.is_empty() {
+            let _ = fs::remove_file(&dest);
+            return Ok(());
+        }
+        let payload = MonthlyVisitsFile {
+            year_month: year_month.to_string(),
+            count: visits.len(),
+            updated_at: Local::now().to_rfc3339(),
+            visits,
+        };
+        Self::atomic_write_json(&dest, &payload)
+    }
+
+    pub fn sync_import_month_json(&self, year_month: &str) -> Result<(), String> {
+        if year_month.len() < 7 {
+            return Ok(());
+        }
+        let year = &year_month[..4];
+        let dest = self
+            .json_base_dir()
+            .join("imports")
+            .join(year)
+            .join(format!("{}.json", year_month));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT di.import_date, m.name, di.quantity
+                 FROM drug_imports di
+                 JOIN medicines m ON m.id = di.medicine_id
+                 WHERE di.year_month = ?1
+                 ORDER BY di.import_date ASC, di.id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![year_month], |r| {
+                Ok(JsonDrugImportRecord {
+                    import_date: r.get(0)?,
+                    medicine_name: r.get(1)?,
+                    quantity: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let imports: Vec<JsonDrugImportRecord> =
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        if imports.is_empty() {
+            let _ = fs::remove_file(&dest);
+            return Ok(());
+        }
+        let payload = MonthlyImportsFile {
+            year_month: year_month.to_string(),
+            count: imports.len(),
+            updated_at: Local::now().to_rfc3339(),
+            imports,
+        };
+        Self::atomic_write_json(&dest, &payload)
+    }
+
+    pub fn sync_all_json(&self) -> Result<SyncJsonResult, String> {
+        let mut written = 0usize;
+        let visit_months: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT year_month FROM visits ORDER BY year_month ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|x| x.ok()).collect()
+        };
+        for ym in visit_months {
+            self.sync_visit_month_json(&ym)?;
+            written += 1;
+        }
+        let import_months: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT year_month FROM drug_imports ORDER BY year_month ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|x| x.ok()).collect()
+        };
+        for ym in import_months {
+            self.sync_import_month_json(&ym)?;
+            written += 1;
+        }
+        Ok(SyncJsonResult {
+            files_written: written,
+        })
+    }
+
+    fn collect_json_files(dir: &PathBuf, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    Self::collect_json_files(&p, out);
+                } else if p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("json"))
+                    .unwrap_or(false)
+                {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    pub fn count_json_partition_files(&self) -> usize {
+        let base = self.json_base_dir();
+        if !base.exists() {
+            return 0;
+        }
+        let mut files = Vec::new();
+        Self::collect_json_files(&base, &mut files);
+        files.len()
+    }
+
+    fn bootstrap_from_json_if_empty(&mut self) -> Result<(), String> {
+        let existing: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM visits", [], |r| r.get(0))
+            .unwrap_or(0);
+        if existing > 0 {
+            return Ok(());
+        }
+        let base = self.json_base_dir();
+        if !base.exists() {
+            return Ok(());
+        }
+        let mut all_files = Vec::new();
+        Self::collect_json_files(&base, &mut all_files);
+        if all_files.is_empty() {
+            return Ok(());
+        }
+        all_files.sort();
+
+        let imports_dir = base.join("imports");
+        let mut visit_files = Vec::new();
+        let mut import_files = Vec::new();
+        for f in all_files {
+            if f.starts_with(&imports_dir) {
+                import_files.push(f);
+            } else {
+                visit_files.push(f);
+            }
+        }
+
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        for f in visit_files {
+            let Ok(raw) = fs::read_to_string(&f) else { continue };
+            let recs: Vec<JsonVisitRecord> = if let Ok(w) = serde_json::from_str::<MonthlyVisitsFile>(&raw) {
+                w.visits
+            } else if let Ok(v) = serde_json::from_str::<Vec<JsonVisitRecord>>(&raw) {
+                v
+            } else {
+                continue;
+            };
+            for r in recs {
+                if r.full_name.trim().is_empty() && r.phone.trim().is_empty() {
+                    continue;
+                }
+                let input = VisitInput {
+                    visit_date: r.visit_date,
+                    phone: r.phone,
+                    full_name: r.full_name,
+                    birth_year: r.birth_year,
+                    address: r.address,
+                    symptoms: r.symptoms,
+                    drugs_text: r.drugs_text,
+                    protocol: r.protocol,
+                };
+                Self::create_visit_tx(&tx, &input)?;
+            }
+        }
+        for f in import_files {
+            let Ok(raw) = fs::read_to_string(&f) else { continue };
+            let recs: Vec<JsonDrugImportRecord> = if let Ok(w) = serde_json::from_str::<MonthlyImportsFile>(&raw) {
+                w.imports
+            } else if let Ok(v) = serde_json::from_str::<Vec<JsonDrugImportRecord>>(&raw) {
+                v
+            } else {
+                continue;
+            };
+            for r in recs {
+                if r.medicine_name.trim().is_empty() || r.quantity <= 0 {
+                    continue;
+                }
+                let iso_date = parse_date_to_iso(&r.import_date);
+                let ym = iso_date[..7].to_string();
+                let med_id = Self::ensure_medicine_tx(&tx, &r.medicine_name)?;
+                tx.execute(
+                    "INSERT INTO drug_imports(import_date, year_month, medicine_id, quantity) VALUES (?1, ?2, ?3, ?4)",
+                    params![iso_date, ym, med_id, r.quantity],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn backup_database(&self) -> Result<BackupResult, String> {
@@ -1112,6 +1483,8 @@ impl Store {
         Ok(SystemInfo {
             engine: "Tauri v2 + Rust SQLite Static (Phương án B)".to_string(),
             db_path: self.db_path.to_string_lossy().to_string(),
+            json_dir: self.json_base_dir().to_string_lossy().to_string(),
+            json_file_count: self.count_json_partition_files(),
             patient_count,
             visit_count,
             prescription_count,

@@ -121,9 +121,16 @@ Chuyển sang **Tab 3: Báo Cáo Tháng / Năm**:
 - Vào **Tab 4** -> bấm **Sao lưu Database ngay**.
 - Phần mềm tạo 1 bản copy an toàn tại thư mục `data\backups\clinic_backup_NGAY_GIO.db` (bạn có thể copy file này ra USB hoặc Google Drive cá nhân cất giữ).
 
-### C. Chuyển phần mềm sang một máy tính khác
+### C. Chuyển phần mềm sang một máy tính khác & Cách dùng thư mục dữ liệu `data/`
+Phần mềm bản `v1.1.0` dùng **cơ chế lưu 2 lớp (Dual-Layer)**:
+- **`data\clinic.db`** (SQLite): Giúp tìm kiếm không dấu `< 5ms` và tính báo cáo tháng/năm `< 1ms`.
+- **`data\json\NĂM\NĂM-THÁNG.json`** (ví dụ `data\json\2026\2026-04.json`): Tự động chia nhỏ theo từng tháng (mỗi file chỉ ~20–60 KB, **không bao giờ quá tải**). Khi sang tháng mới hoặc năm mới (ví dụ tháng `05/2026` hay `01/2027`), mỗi lần bạn bấm **Gửi đi / Sửa / Xóa**, phần mềm **tự động tạo thư mục năm & file JSON đúng tháng đó**!
+
 - **Trường hợp 1 (Muốn dùng dữ liệu mới trắng hoàn toàn):** Chỉ cần copy duy nhất **1 file `.exe`** sang máy mới -> bấm đúp chạy -> phần mềm tự tạo `data\clinic.db` mới với đủ 104 địa danh & 43 thuốc chuẩn.
-- **Trường hợp 2 (Muốn mang theo toàn bộ dữ liệu bệnh nhân cũ sang máy mới):** Copy **cả thư mục** chứa file `.exe` và thư mục `data\` (chứa file `clinic.db`) sang máy mới -> bấm đúp chạy là có đầy đủ toàn bộ dữ liệu cũ ngay lập tức!
+- **Trường hợp 2 (Muốn mang đủ 2.670 bệnh nhân cũ sang máy mới):** Copy **file `.exe`** đặt **cùng cấp với thư mục `data\`** (chứa `clinic.db` hoặc chỉ cần chứa `data\json\`) -> bấm đúp chạy:
+  - Nếu có `data\clinic.db`: mở lên thấy đủ toàn bộ bệnh nhân tức thì.
+  - Nếu chỉ copy thư mục `data\json\`: phần mềm **tự động đọc toàn bộ các file JSON từng tháng** để dựng lại `clinic.db` trong `< 1 giây`!
+- Trong **Tab 4**, bạn cũng có nút **Đồng bộ JSON theo tháng/năm** để xuất lại toàn bộ file JSON bất cứ lúc nào.
 
 ---
 

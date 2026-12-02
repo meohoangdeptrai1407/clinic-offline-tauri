@@ -1051,12 +1051,16 @@
     try {
       const info = await invokeBackend("system_info", {});
       document.getElementById("infoDbPath").textContent = info.db_path || "-";
+      const jsonDirEl = document.getElementById("infoJsonDir");
+      if (jsonDirEl) jsonDirEl.textContent = info.json_dir || "-";
+      const jsonFilesEl = document.getElementById("infoJsonFiles");
+      if (jsonFilesEl) jsonFilesEl.textContent = (info.json_file_count || 0).toLocaleString("vi-VN");
       document.getElementById("infoPatientCount").textContent = (info.patient_count || 0).toLocaleString("vi-VN");
       document.getElementById("infoVisitCount").textContent = (info.visit_count || 0).toLocaleString("vi-VN");
       document.getElementById("infoPrescCount").textContent = (info.prescription_count || 0).toLocaleString("vi-VN");
       document.getElementById("infoLocCount").textContent = (info.location_count || 0).toLocaleString("vi-VN");
       document.getElementById("runtimeInfo").textContent =
-        `${info.engine || "SQLite Offline"} • ${info.visit_count || 0} lượt khám • DB cục bộ`;
+        `${info.engine || "SQLite Offline"} • ${(info.visit_count || 0).toLocaleString("vi-VN")} lượt khám • SQLite + JSON tháng/năm`;
     } catch (err) {
       console.error(err);
     }
@@ -1090,6 +1094,22 @@
         showToast("Lỗi sao lưu: " + err.message, "error");
       }
     });
+
+    const syncJsonBtn = document.getElementById("btnSyncAllJson");
+    if (syncJsonBtn) {
+      syncJsonBtn.addEventListener("click", async () => {
+        syncJsonBtn.disabled = true;
+        try {
+          const res = await invokeBackend("sync_all_json", {});
+          await loadSystemInfo();
+          showToast(`Đã đồng bộ ${res.files_written} file JSON theo tháng/năm!`, "success");
+        } catch (err) {
+          showToast("Lỗi đồng bộ JSON: " + err.message, "error");
+        } finally {
+          syncJsonBtn.disabled = false;
+        }
+      });
+    }
 
     document.getElementById("btnExportAllCSV").addEventListener("click", () => exportVisitsCSV(true));
 

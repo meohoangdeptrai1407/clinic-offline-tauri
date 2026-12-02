@@ -338,12 +338,14 @@
 
           <div class="db-info-box" id="dbInfoBox">
             <div><strong>Đường dẫn Database:</strong> <span id="infoDbPath">-</span></div>
+            <div><strong>Thư mục JSON (chia theo tháng/năm):</strong> <span id="infoJsonDir">-</span> (<span id="infoJsonFiles">0</span> file tháng)</div>
             <div><strong>Tổng bệnh nhân:</strong> <span id="infoPatientCount">0</span> | <strong>Tổng lượt khám:</strong> <span id="infoVisitCount">0</span></div>
             <div><strong>Tổng dòng thuốc kê:</strong> <span id="infoPrescCount">0</span> | <strong>Địa danh cũ:</strong> <span id="infoLocCount">104</span></div>
           </div>
 
           <div class="form-actions">
             <button type="button" id="btnBackupNow" class="btn btn-primary">Sao lưu Database ngay</button>
+            <button type="button" id="btnSyncAllJson" class="btn btn-secondary">Đồng bộ JSON theo tháng/năm</button>
             <button type="button" id="btnExportAllCSV" class="btn btn-outline">Xuất toàn bộ ra CSV</button>
           </div>
 

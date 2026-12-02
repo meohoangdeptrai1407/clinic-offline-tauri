@@ -3,7 +3,7 @@ pub mod seed;
 
 use db::{
     BackupResult, BatchImportResult, DrugBalance, DrugTotal, ImportCSVResult, Location, Medicine,
-    Patient, RecentImport, Store, SystemInfo, VisitInput, VisitsPage,
+    Patient, RecentImport, Store, SyncJsonResult, SystemInfo, VisitInput, VisitsPage,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -174,6 +174,11 @@ fn backup_database(state: State<AppState>) -> Result<BackupResult, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn sync_all_json(state: State<AppState>) -> Result<SyncJsonResult, String> {
+    state.0.lock().map_err(|e| e.to_string())?.sync_all_json()
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn system_info(state: State<AppState>) -> Result<SystemInfo, String> {
     state.0.lock().map_err(|e| e.to_string())?.system_info()
 }
@@ -195,9 +200,25 @@ pub fn run_smoke_test(db_path: Option<PathBuf>) -> Result<(), String> {
         birth_year: 1990,
         address: "phường Trảng Dài".into(),
         symptoms: "Ho nhẹ".into(),
-        drugs_text: "Cefalexin (viên) x 15\nNolvadex 20 mg  (viên) x 10".into(),
+        drugs_text: "Cefalexin (viên) x 15 Meloxicam (viên) x 10\nNolvadex 20 mg  (viên) x 10".into(),
         protocol: "Uống 5 ngày".into(),
     })?;
+    let visit_may_id = store.create_visit(&VisitInput {
+        visit_date: "2026-05-02".into(),
+        phone: "0901234567".into(),
+        full_name: "Nguyễn Văn Kiểm Thử".into(),
+        birth_year: 1990,
+        address: "phường Trảng Dài".into(),
+        symptoms: "Tái khám tháng 5".into(),
+        drugs_text: "Panadol (viên) x 10".into(),
+        protocol: "Không".into(),
+    })?;
+    if !store.json_base_dir().join("2026").join("2026-04.json").exists() {
+        return Err("Missing 2026-04.json".into());
+    }
+    if !store.json_base_dir().join("2026").join("2026-05.json").exists() {
+        return Err("Missing 2026-05.json".into());
+    }
     let inserted = store.import_drugs_batch(
         "2026-04-01",
         "Cefalexin (viên) x 100\nNolvadex 20 mg (viên) x 50",
@@ -207,8 +228,8 @@ pub fn run_smoke_test(db_path: Option<PathBuf>) -> Result<(), String> {
     }
     let month_rep = store.drug_period_report("month", "2026-04")?;
     let year_rep = store.drug_period_report("year", "2026")?;
-    if month_rep.len() != 2 || year_rep.len() != 2 {
-        return Err("Period report length mismatch".into());
+    if month_rep.len() != 3 || year_rep.len() != 4 {
+        return Err(format!("Period report mismatch: month={} year={}", month_rep.len(), year_rep.len()));
     }
     let rem = store.drug_remainder("2026-04-01", "2026-04-30")?;
     for r in &rem {
@@ -220,15 +241,30 @@ pub fn run_smoke_test(db_path: Option<PathBuf>) -> Result<(), String> {
         }
     }
     let page = store.list_visits("kiem thu", "", "", 1, 50)?;
-    if page.total != 1 {
-        return Err(format!("Expected 1 search match, got {}", page.total));
+    if page.total != 2 {
+        return Err(format!("Expected 2 search matches, got {}", page.total));
     }
-    store.delete_visit(visit_id)?;
-    let backup = store.backup_database()?;
+
+    // Test fresh DB auto-bootstrap from data/json/YYYY/YYYY-MM.json!
+    let saved_path = store.db_path.clone();
+    drop(store);
+    let _ = std::fs::remove_file(&saved_path);
+    let _ = std::fs::remove_file(format!("{}-wal", saved_path.to_string_lossy()));
+    let _ = std::fs::remove_file(format!("{}-shm", saved_path.to_string_lossy()));
+
+    let mut store2 = Store::open(Some(saved_path))?;
+    let info2 = store2.system_info()?;
+    if info2.visit_count != 2 {
+        return Err(format!("Expected 2 auto-bootstrapped visits from JSON, got {}", info2.visit_count));
+    }
+    store2.delete_visit(visit_id)?;
+    store2.delete_visit(visit_may_id)?;
+    let backup = store2.backup_database()?;
     println!(
-        "TAURI_SMOKE_TEST_OK locations={} medicines={} backup={}",
+        "TAURI_SMOKE_TEST_OK locations={} medicines={} json_files={} backup={}",
         locs.len(),
         meds.len(),
+        store2.count_json_partition_files(),
         backup.backup_path
     );
     Ok(())
@@ -274,6 +310,7 @@ pub fn run() {
             rebuild_monthly_stats,
             import_visits_csv,
             backup_database,
+            sync_all_json,
             system_info,
         ])
         .run(tauri::generate_context!())
