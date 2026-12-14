@@ -13,11 +13,14 @@ Bạn có **2 phiên bản `.exe` độc lập** (chức năng và giao diện *
 | **Bản A (Go)** | `ClinicOffline-Go.exe` | **Chạy được trên MỌI máy Windows (Win 7, 8, 10, 11)**, không đòi hỏi bất kỳ thư viện nào. Khi mở sẽ hiện 1 cửa sổ đen nhỏ chạy nền và tự bật giao diện (nhớ **đừng tắt cửa sổ đen nhỏ** khi đang dùng). |
 | **Bản B (Tauri v2)** | `ClinicOffline-Tauri.exe` | **Đẹp & gọn nhất cho máy Windows 10 / 11.** Bấm đúp là mở thẳng 1 cửa sổ phần mềm duy nhất, không có cửa sổ đen. |
 
-### Cách mở lần đầu:
-1. Tạo 1 thư mục gọn gàng (ví dụ: `D:\PhongKham\`) rồi copy file `.exe` bạn chọn vào đó.
+### Cách mở lần đầu (từ bản tải `.zip` trên GitHub có sẵn dữ liệu mã hóa):
+1. Tải gói `.zip` mới nhất (`v1.3.0`) trên mục **Releases** của GitHub và **giải nén** vào một thư mục riêng (ví dụ: `D:\PhongKham\`). Bên trong đã có sẵn file `.exe` và thư mục `data\clinic_data.enc` (dữ liệu **3.546 lượt khám** đã mã hóa an toàn bằng **AES-256-GCM**).
 2. **Bấm đúp chuột** vào file `.exe`.
-   - *Lưu ý lần đầu trên Windows:* Nếu Windows hiện bảng xanh *"Windows protected your PC"* (do phần mềm tự làm, chưa mua chữ ký số), bạn chỉ cần bấm **`More info`** (Thông tin khác) -> bấm **`Run anyway`** (Vẫn chạy). Chỉ cần làm đúng 1 lần đầu tiên.
-3. Phần mềm tự tạo thư mục `data\clinic.db` ngay bên cạnh file `.exe` kèm sẵn **104 địa danh cũ (63 tỉnh thành + Đồng Nai + 30 phường Biên Hòa trước 2025)** và **43 loại thuốc chuẩn**.
+   - *Lưu ý lần đầu trên Windows:* Nếu Windows hiện bảng xanh *"Windows protected your PC"*, bấm **`More info`** -> **`Run anyway`** (chỉ làm đúng 1 lần đầu).
+3. Lần đầu mở trên máy mới, phần mềm tự hiện hộp **"Mở khóa dữ liệu bệnh nhân đã mã hóa (.enc)"**:
+   - Nhập **mật khẩu phòng khám** -> bấm **Giải mã & Mở dữ liệu**.
+   - Trong chưa đầy 1 giây, toàn bộ **3.546 lượt khám** (`22/05/2024 – 16/11/2026`) cùng **27 file JSON tháng/năm** sẽ tự giải mã vào `data\clinic.db` và dùng vĩnh viễn offline — **các lần mở sau không cần nhập lại mật khẩu nữa!**
+   - *(Nếu bạn chỉ copy riêng file `.exe` không kèm `clinic_data.enc`, phần mềm tự tạo database trắng mới kèm sẵn 104 địa danh cũ + 43 thuốc chuẩn.)*
 
 ---
 

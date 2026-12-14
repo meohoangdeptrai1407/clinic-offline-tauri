@@ -1242,6 +1242,31 @@
       });
     }
 
+    const exportEncBtn = document.getElementById("btnExportEncrypted");
+    if (exportEncBtn) {
+      exportEncBtn.addEventListener("click", async () => {
+        const pw = prompt("Nhập mật khẩu để mã hóa AES-256 toàn bộ dữ liệu bệnh nhân (ghi nhớ mật khẩu này để mở trên máy khác):");
+        if (!pw || pw.trim().length < 4) {
+          if (pw !== null) showToast("Mật khẩu cần ít nhất 4 ký tự!", "error");
+          return;
+        }
+        exportEncBtn.disabled = true;
+        try {
+          const res = await invokeBackend("export_encrypted_bundle", { password: pw.trim() });
+          showToast("Đã mã hóa AES-256 thành công tại: " + res.enc_path, "success");
+        } catch (err) {
+          showToast("Lỗi mã hóa: " + err.message, "error");
+        } finally {
+          exportEncBtn.disabled = false;
+        }
+      });
+    }
+
+    const openUnlockBtn = document.getElementById("btnOpenUnlockModal");
+    if (openUnlockBtn) {
+      openUnlockBtn.addEventListener("click", () => openUnlockModal());
+    }
+
     document.getElementById("btnExportAllCSV").addEventListener("click", () => exportVisitsCSV(true));
 
     document.getElementById("btnAddMedicine").addEventListener("click", async () => {
@@ -1351,6 +1376,54 @@
     }
   }
 
+  function openUnlockModal() {
+    const errEl = document.getElementById("unlockError");
+    if (errEl) errEl.textContent = "";
+    const pwEl = document.getElementById("unlockPassword");
+    if (pwEl) pwEl.value = "";
+    document.getElementById("unlockModal").classList.remove("hidden");
+    setTimeout(() => { if (pwEl) pwEl.focus(); }, 60);
+  }
+
+  function closeUnlockModal() {
+    document.getElementById("unlockModal").classList.add("hidden");
+  }
+
+  function initUnlockModal() {
+    const closeBtn = document.getElementById("btnCloseUnlockModal");
+    const skipBtn = document.getElementById("btnSkipUnlock");
+    const backdrop = document.getElementById("unlockModalBackdrop");
+    const form = document.getElementById("unlockForm");
+    if (!form) return;
+    closeBtn.addEventListener("click", closeUnlockModal);
+    skipBtn.addEventListener("click", closeUnlockModal);
+    backdrop.addEventListener("click", closeUnlockModal);
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pw = document.getElementById("unlockPassword").value.trim();
+      const errEl = document.getElementById("unlockError");
+      const btn = document.getElementById("btnSubmitUnlock");
+      if (!pw) return;
+      errEl.textContent = "";
+      btn.disabled = true;
+      btn.textContent = "Đang giải mã...";
+      try {
+        const res = await invokeBackend("unlock_encrypted_bundle", { password: pw });
+        closeUnlockModal();
+        await Promise.all([loadLocations(), loadMedicines(), loadSystemInfo()]);
+        state.page = 1;
+        await loadVisits();
+        showToast(`Giải mã thành công! Đã nạp ${(res.visit_count || 0).toLocaleString("vi-VN")} lượt khám.`, "success");
+      } catch (err) {
+        errEl.textContent = err.message || "Giải mã thất bại! Kiểm tra lại mật khẩu.";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Giải mã & Mở dữ liệu";
+      }
+    });
+  }
+
   // -------------------- Initial Bootstrap --------------------
   async function loadLocations() {
     state.locations = (await invokeBackend("list_locations", {})) || [];
@@ -1368,17 +1441,23 @@
     initTableControls();
     initEditModal();
     initImageModal();
+    initUnlockModal();
     initDrugTab();
     initReportTab();
     initSettingsTab();
 
     try {
+      const info = await invokeBackend("system_info", {});
       await Promise.all([loadLocations(), loadMedicines(), loadSystemInfo()]);
       attachAddressAutocomplete(document.getElementById("address"), document.getElementById("addressDropdown"));
       attachAddressAutocomplete(document.getElementById("editAddress"), document.getElementById("editAddressDropdown"));
       resetDrugRows(document.getElementById("createDrugRows"));
       resetDrugRows(document.getElementById("importDrugRows"));
       await loadVisits();
+      // Auto-prompt to unlock clinic_data.enc when opening on a new PC with 0 visits yet
+      if (info && info.has_encrypted_bundle && (info.visit_count || 0) === 0) {
+        openUnlockModal();
+      }
     } catch (err) {
       showToast("Lỗi khởi tạo ứng dụng: " + err.message, "error");
     }

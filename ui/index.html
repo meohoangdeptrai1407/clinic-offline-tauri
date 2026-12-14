@@ -361,6 +361,8 @@
           <div class="form-actions">
             <button type="button" id="btnBackupNow" class="btn btn-primary">Sao lưu Database ngay</button>
             <button type="button" id="btnSyncAllJson" class="btn btn-secondary">Đồng bộ JSON theo tháng/năm</button>
+            <button type="button" id="btnExportEncrypted" class="btn btn-secondary">Xuất file mã hóa (.enc)</button>
+            <button type="button" id="btnOpenUnlockModal" class="btn btn-outline">Mở khóa dữ liệu (.enc)</button>
             <button type="button" id="btnExportAllCSV" class="btn btn-outline">Xuất toàn bộ ra CSV</button>
           </div>
 
@@ -494,6 +496,31 @@
         <a id="btnDownloadImage" class="btn btn-primary" download="danh_sach_benh_nhan.png">Tải xuống PNG</a>
         <button type="button" class="btn btn-outline" id="btnDoneImageModal">Đóng</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL GIẢI MÃ DỮ LIỆU MÃ HÓA (.ENC) ==================== -->
+  <div id="unlockModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="unlockModalBackdrop"></div>
+    <div class="modal-content" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3>Mở khóa dữ liệu bệnh nhân đã mã hóa (.enc)</h3>
+        <button type="button" class="btn-icon" id="btnCloseUnlockModal">&times;</button>
+      </div>
+      <p class="small-text muted" style="margin-top:0;">
+        Phát hiện gói dữ liệu mã hóa AES-256 (<code>data/clinic_data.enc</code>). Nhập mật khẩu phòng khám <strong>1 lần duy nhất</strong> để giải mã vào <code>data/clinic.db</code> và sử dụng offline ngay.
+      </p>
+      <form id="unlockForm" autocomplete="off">
+        <div class="form-group">
+          <label for="unlockPassword">Mật khẩu giải mã</label>
+          <input type="password" id="unlockPassword" placeholder="Nhập mật khẩu phòng khám..." required />
+        </div>
+        <div id="unlockError" class="small-text" style="color:#dc2626;margin-top:6px;font-weight:600;"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="btnSkipUnlock">Để sau (Dùng DB hiện tại)</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitUnlock">Giải mã &amp; Mở dữ liệu</button>
+        </div>
+      </form>
     </div>
   </div>
 

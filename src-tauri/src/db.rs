@@ -95,10 +95,16 @@ pub struct SystemInfo {
     pub db_path: String,
     pub json_dir: String,
     pub json_file_count: usize,
+    pub has_encrypted_bundle: bool,
     pub patient_count: i64,
     pub visit_count: i64,
     pub prescription_count: i64,
     pub location_count: i64,
+}
+
+#[derive(Serialize)]
+pub struct EncryptedBundleResult {
+    pub enc_path: String,
 }
 
 #[derive(Serialize)]
@@ -1463,6 +1469,66 @@ impl Store {
         })
     }
 
+    pub fn encrypted_bundle_path(&self) -> PathBuf {
+        self.db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("clinic_data.enc")
+    }
+
+    pub fn has_encrypted_bundle(&self) -> bool {
+        let p = self.encrypted_bundle_path();
+        fs::metadata(&p)
+            .map(|m| m.is_file() && m.len() > 52)
+            .unwrap_or(false)
+    }
+
+    pub fn export_encrypted_bundle(&self, password: &str, custom_out: Option<PathBuf>) -> Result<EncryptedBundleResult, String> {
+        let out_path = custom_out.unwrap_or_else(|| self.encrypted_bundle_path());
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp_snap = out_path.with_extension("snap.db");
+        let _ = fs::remove_file(&tmp_snap);
+        let escaped = tmp_snap.to_string_lossy().replace('\'', "''");
+        self.conn
+            .execute_batch(&format!("VACUUM INTO '{}';", escaped))
+            .map_err(|e| format!("Tạo ảnh chụp DB thất bại: {}", e))?;
+
+        let plain = fs::read(&tmp_snap).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&tmp_snap);
+        let enc_bytes = crate::crypto::encrypt_bytes_clncenc1(&plain, password)?;
+        let tmp_enc = out_path.with_extension("enc.tmp");
+        fs::write(&tmp_enc, enc_bytes).map_err(|e| e.to_string())?;
+        fs::rename(&tmp_enc, &out_path).map_err(|e| e.to_string())?;
+        Ok(EncryptedBundleResult {
+            enc_path: out_path.to_string_lossy().to_string(),
+        })
+    }
+
+    pub fn unlock_encrypted_bundle(&mut self, password: &str, custom_in: Option<PathBuf>) -> Result<SystemInfo, String> {
+        let in_path = custom_in.unwrap_or_else(|| self.encrypted_bundle_path());
+        let blob = fs::read(&in_path)
+            .map_err(|_| format!("Không tìm thấy file mã hóa tại {}", in_path.to_string_lossy()))?;
+        let plain_db = crate::crypto::decrypt_bytes_clncenc1(&blob, password)?;
+
+        let target_db = self.db_path.clone();
+        // Temporarily swap to an in-memory SQLite handle so Windows releases the file lock on target_db
+        self.conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(format!("{}-wal", target_db.to_string_lossy()));
+        let _ = fs::remove_file(format!("{}-shm", target_db.to_string_lossy()));
+
+        let tmp_db = target_db.with_extension("dec.tmp");
+        fs::write(&tmp_db, plain_db).map_err(|e| e.to_string())?;
+        fs::rename(&tmp_db, &target_db).map_err(|e| e.to_string())?;
+
+        let reopened = Store::open(Some(target_db))?;
+        self.conn = reopened.conn;
+        self.db_path = reopened.db_path;
+        let _ = self.sync_all_json();
+        self.system_info()
+    }
+
     pub fn system_info(&self) -> Result<SystemInfo, String> {
         let patient_count: i64 = self
             .conn
@@ -1485,6 +1551,7 @@ impl Store {
             db_path: self.db_path.to_string_lossy().to_string(),
             json_dir: self.json_base_dir().to_string_lossy().to_string(),
             json_file_count: self.count_json_partition_files(),
+            has_encrypted_bundle: self.has_encrypted_bundle(),
             patient_count,
             visit_count,
             prescription_count,

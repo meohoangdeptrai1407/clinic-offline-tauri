@@ -1,9 +1,11 @@
+pub mod crypto;
 pub mod db;
 pub mod seed;
 
 use db::{
-    BackupResult, BatchImportResult, DrugBalance, DrugTotal, ImportCSVResult, Location, Medicine,
-    Patient, RecentImport, Store, SyncJsonResult, SystemInfo, VisitInput, VisitsPage,
+    BackupResult, BatchImportResult, DrugBalance, DrugTotal, EncryptedBundleResult, ImportCSVResult,
+    Location, Medicine, Patient, RecentImport, Store, SyncJsonResult, SystemInfo, VisitInput,
+    VisitsPage,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -179,6 +181,27 @@ fn sync_all_json(state: State<AppState>) -> Result<SyncJsonResult, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn export_encrypted_bundle(
+    state: State<AppState>,
+    password: String,
+) -> Result<EncryptedBundleResult, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .export_encrypted_bundle(&password, None)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn unlock_encrypted_bundle(state: State<AppState>, password: String) -> Result<SystemInfo, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .unlock_encrypted_bundle(&password, None)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn system_info(state: State<AppState>) -> Result<SystemInfo, String> {
     state.0.lock().map_err(|e| e.to_string())?.system_info()
 }
@@ -286,6 +309,39 @@ pub fn run() {
         return;
     }
 
+    if let Some(pos) = args.iter().position(|a| a == "--test-decrypt") {
+        let enc_path = args.get(pos + 1).map(PathBuf::from);
+        let custom_db = args
+            .iter()
+            .position(|a| a == "--db")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from);
+        let password = args
+            .iter()
+            .position(|a| a == "--password")
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or_default();
+        let mut store = Store::open(custom_db).unwrap_or_else(|e| {
+            eprintln!("Open failed: {}", e);
+            std::process::exit(1);
+        });
+        match store.unlock_encrypted_bundle(&password, enc_path) {
+            Ok(info) => {
+                if info.visit_count <= 0 {
+                    eprintln!("Decrypted DB has 0 visits!");
+                    std::process::exit(1);
+                }
+                println!("TAURI_DECRYPT_OK visits={}", info.visit_count);
+                return;
+            }
+            Err(e) => {
+                eprintln!("TAURI_DECRYPT_FAILED: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     let store = Store::open(None).expect("Không thể khởi tạo cơ sở dữ liệu SQLite");
 
     tauri::Builder::default()
@@ -311,6 +367,8 @@ pub fn run() {
             import_visits_csv,
             backup_database,
             sync_all_json,
+            export_encrypted_bundle,
+            unlock_encrypted_bundle,
             system_info,
         ])
         .run(tauri::generate_context!())
