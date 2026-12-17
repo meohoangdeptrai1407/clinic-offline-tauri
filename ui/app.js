@@ -444,43 +444,370 @@
     });
   }
 
-  // -------------------- Smart Returning Patient (TK) Auto-Suggestion --------------------
+  // -------------------- Smart Symptom Keyword Builder & Returning Patient (TK) --------------------
+  const SYMPTOM_METHODS = [
+    "thay băng",
+    "lấy thuốc",
+    "mổ",
+    "cắt chỉ",
+    "FNA",
+    "lấy KQ FNA",
+    "gởi GPB",
+    "lấy KQ GPB",
+    "lấy KQ HMMD",
+    "hút dịch",
+    "sau mổ",
+    "siêu âm",
+    "tư vấn mổ BV",
+  ];
+
+  const SYMPTOM_ORGANS = [
+    // Nhóm K (Ung thư)
+    { label: "K vú", cat: "k" },
+    { label: "K phổi", cat: "k" },
+    { label: "K tuyến giáp", cat: "k" },
+    { label: "K tử cung", cat: "k" },
+    { label: "K trực tràng", cat: "k" },
+    { label: "K đại tràng", cat: "k" },
+    { label: "K buồng trứng", cat: "k" },
+    { label: "K gan", cat: "k" },
+    { label: "K dạ dày", cat: "k" },
+    // Nhóm Tuyến giáp / Cổ / Hạch
+    { label: "tuyến giáp", cat: "neck" },
+    { label: "bướu cổ", cat: "neck" },
+    { label: "cường giáp", cat: "neck" },
+    { label: "suy giáp", cat: "neck" },
+    { label: "hạch cổ", cat: "neck" },
+    { label: "u hạch nách", cat: "neck" },
+    { label: "u cổ", cat: "neck" },
+    { label: "sau gáy", cat: "neck" },
+    { label: "tuyến mang tai", cat: "neck" },
+    // Nhóm U / Bộ phận thường gặp
+    { label: "u vú", cat: "organ" },
+    { label: "vú", cat: "organ" },
+    { label: "u nách", cat: "organ" },
+    { label: "u lưng", cat: "organ" },
+    { label: "u tay", cat: "organ" },
+    { label: "ngón tay", cat: "organ" },
+    { label: "u chân", cat: "organ" },
+    { label: "u mông", cat: "organ" },
+    { label: "u mặt", cat: "organ" },
+    { label: "u đầu", cat: "organ" },
+    { label: "u môi bé", cat: "organ" },
+    { label: "u đùi", cat: "organ" },
+    { label: "ngực", cat: "organ" },
+    { label: "lưỡi", cat: "organ" },
+    { label: "rốn", cat: "organ" },
+    { label: "nhọt", cat: "organ" },
+  ];
+
+  const symptomControllers = { create: null, edit: null };
+
   function detectBodyPart(symNorm) {
     const parts = [
-      ["nach", "nách"], ["lung", "lưng"], ["co", "cổ"], ["chan", "chân"],
-      ["tay", "tay"], ["mong", "mông"], ["vu", "vú"], ["dau", "đầu"],
-      ["mat", "mặt"], ["bung", "bụng"], ["vai", "vai"], ["nguc", "ngực"]
+      ["moi be", "môi bé"], ["tuyen giap", "tuyến giáp"], ["hach nach", "hạch nách"],
+      ["hach co", "hạch cổ"], ["sau gay", "sau gáy"], ["ngon tay", "ngón tay"],
+      ["tuyen mang tai", "tuyến mang tai"], ["nach", "nách"], ["lung", "lưng"],
+      ["co", "cổ"], ["chan", "chân"], ["tay", "tay"], ["mong", "mông"],
+      ["vu", "vú"], ["dau", "đầu"], ["mat", "mặt"], ["bung", "bụng"],
+      ["vai", "vai"], ["nguc", "ngực"], ["dui", "đùi"], ["luoi", "lưỡi"], ["ron", "rốn"]
     ];
     for (const [k, label] of parts) {
-      if (new RegExp("(^|\\s|\\()" + k + "($|\\s|\\)|,)").test(symNorm)) return label;
+      if (new RegExp("(^|\\s|\\(|\\+)" + k + "($|\\s|\\)|,|\\+)").test(symNorm)) return label;
     }
     return "";
+  }
+
+  function extractOrgansFromSingleSymptom(rawSym) {
+    let s = cleanSpaces(rawSym);
+    if (!s || normalizeVi(s) === "khong") return [];
+
+    // Strip leading TK / Tkhám / Khám prefixes repeatedly
+    s = s.replace(/^(t\.?k\.?|tái\s*khám|tkhám|khám)\s*[-:.,]*\s*/i, "");
+    // Strip leading method words
+    s = s.replace(/^(thay\s*băng|lấy\s*thuốc|sau\s*mổ|mổ|tiểu\s*phẫu|cắt\s*chỉ|rạch|hút\s*dịch|chọc\s*hút|lấy\s*kq(\s*(fna|gpb|hmmd))?|g[ởử]i\s*gpb|fna|siêu\s*âm|tư\s*vấn\s*mổ\s*bv)\s*[-:.,]*\s*/i, "");
+    // Strip trailing method notes like "+ gởi GPB", "lấy thuốc", "xét nghiệm FNA", "đã mổ"
+    s = s.replace(/\s*\+?\s*(g[ởử]i\s*gpb|lấy\s*kq(\s*(fna|gpb|hmmd))?|lấy\s*thuốc|xét\s*nghiệm\s*fna|fna|hút\s*dịch)\s*$/i, "");
+    // Strip nested "- TK (...)" artifacts
+    s = s.replace(/\b(tk|t\.?k\.?|tkhám)\b/gi, " ");
+    s = s.replace(/[()]/g, " ");
+
+    const rawParts = s.split(/[+,;]+/).map((x) => cleanSpaces(x.replace(/^[-:.,\s]+|[-:.,\s]+$/g, "")));
+    const ignoreMethods = new Set([
+      "", "khong", "k", "tk", "kham", "tkham", "thay bang", "lay thuoc", "mo", "sau mo",
+      "cat chi", "fna", "lay kq", "lay kq fna", "lay kq gpb", "lay kq hmmd", "goi gpb", "gui gpb",
+      "hut dich", "sieu am", "va hmmd", "xem kq fna", "zalo"
+    ]);
+    const results = [];
+    for (const part of rawParts) {
+      const cleaned = part.replace(/^(thay\s*băng|lấy\s*thuốc|mổ|cắt\s*chỉ)\s+/i, "").trim();
+      const norm = normalizeVi(cleaned);
+      if (cleaned.length >= 2 && !ignoreMethods.has(norm)) {
+        results.push(cleaned);
+      }
+    }
+    return results;
+  }
+
+  function extractRecentOrgansForPatient(p) {
+    const srcList = Array.isArray(p.recent_symptoms) && p.recent_symptoms.length
+      ? p.recent_symptoms
+      : (p.last_symptoms ? [p.last_symptoms] : []);
+    const seen = new Set();
+    const organs = [];
+    for (const sym of srcList) {
+      for (const org of extractOrgansFromSingleSymptom(sym)) {
+        const key = normalizeVi(org);
+        if (!seen.has(key)) {
+          seen.add(key);
+          organs.push(org);
+          if (organs.length >= 5) return organs;
+        }
+      }
+    }
+    return organs;
+  }
+
+  function capitalizeMethod(method) {
+    if (!method) return "";
+    if (/^[A-Z]/.test(method)) return method; // e.g., "FNA"
+    return method.charAt(0).toUpperCase() + method.slice(1);
+  }
+
+  function composeSymptomString(mode, method, organ) {
+    const m = cleanSpaces(method || "");
+    const o = cleanSpaces(organ || "");
+    if (mode === "TK") {
+      return ["TK", m, o].filter(Boolean).join(" ") || "TK";
+    }
+    // Mode === "Khám"
+    if (m) {
+      const capM = capitalizeMethod(m);
+      return o ? `${capM} ${o}` : capM;
+    }
+    return o ? `Khám ${o}` : "Khám";
+  }
+
+  function createSymptomBuilderController(panelEl, textareaEl, opts = {}) {
+    if (!panelEl || !textareaEl) return null;
+    const ctrlState = {
+      mode: "Khám",
+      method: "",
+      organ: "",
+      appendMode: false,
+      filter: "",
+    };
+
+    const uid = opts.idPrefix || "sym";
+    panelEl.innerHTML = `
+      <div class="sym-section-head">
+        <span class="sym-section-title">Loại khám &amp; Phương pháp</span>
+        <div class="sym-tools">
+          <label class="inline-check" title="Bật để nối thêm từ khóa vào cuối ô Khám bệnh bằng dấu +">
+            <input type="checkbox" id="${uid}AppendChk" /> Nối thêm (+)
+          </label>
+        </div>
+      </div>
+      <div class="sym-chips" id="${uid}MethodsWrap">
+        <button type="button" class="sym-chip sym-chip-mode active" data-mode="Khám">Khám (BN mới)</button>
+        <button type="button" class="sym-chip sym-chip-mode" data-mode="TK">TK (Tái khám)</button>
+        ${SYMPTOM_METHODS.map((m) => `<button type="button" class="sym-chip sym-chip-method" data-method="${escapeHtml(m)}">${escapeHtml(m)}</button>`).join("")}
+      </div>
+      <hr class="sym-divider" />
+      <div class="sym-section-head">
+        <span class="sym-section-title">Cơ quan / Loại bệnh thường gặp</span>
+        <div class="sym-tools">
+          <input type="text" id="${uid}OrganFilter" class="sym-filter-input" placeholder="Lọc cơ quan (phoi, nach, moi...)" />
+        </div>
+      </div>
+      <div class="sym-chips sym-organ-chips" id="${uid}OrgansWrap"></div>
+    `;
+
+    const appendChk = panelEl.querySelector(`#${uid}AppendChk`);
+    const methodsWrap = panelEl.querySelector(`#${uid}MethodsWrap`);
+    const organsWrap = panelEl.querySelector(`#${uid}OrgansWrap`);
+    const filterInput = panelEl.querySelector(`#${uid}OrganFilter`);
+
+    function renderOrgans() {
+      const q = normalizeVi(ctrlState.filter);
+      const filtered = q
+        ? SYMPTOM_ORGANS.filter((item) => normalizeVi(item.label).includes(q))
+        : SYMPTOM_ORGANS;
+      if (!filtered.length) {
+        organsWrap.innerHTML = `<span class="muted small-text">Không có từ khóa khớp "${escapeHtml(ctrlState.filter)}" — bạn có thể gõ trực tiếp ở ô trên.</span>`;
+        return;
+      }
+      const activeOrganNorm = normalizeVi(ctrlState.organ);
+      organsWrap.innerHTML = filtered
+        .map((item) => {
+          const isAct = activeOrganNorm && normalizeVi(item.label) === activeOrganNorm;
+          return `<button type="button" class="sym-chip sym-chip-${item.cat} ${isAct ? "active" : ""}" data-organ="${escapeHtml(item.label)}">${escapeHtml(item.label)}</button>`;
+        })
+        .join("");
+    }
+
+    function syncButtonHighlights() {
+      methodsWrap.querySelectorAll(".sym-chip-mode").forEach((b) => {
+        b.classList.toggle("active", b.dataset.mode === ctrlState.mode);
+      });
+      methodsWrap.querySelectorAll(".sym-chip-method").forEach((b) => {
+        b.classList.toggle("active", normalizeVi(b.dataset.method) === normalizeVi(ctrlState.method));
+      });
+      const activeOrganNorm = normalizeVi(ctrlState.organ);
+      organsWrap.querySelectorAll(".sym-chip[data-organ]").forEach((b) => {
+        b.classList.toggle("active", activeOrganNorm && normalizeVi(b.dataset.organ) === activeOrganNorm);
+      });
+      // Also sync active state on returning-patient organ chips if present
+      if (opts.isCreateForm) {
+        document.querySelectorAll("#tkChipsWrap .tk-chip-organ").forEach((b) => {
+          b.classList.toggle("active", activeOrganNorm && normalizeVi(b.dataset.organ) === activeOrganNorm);
+        });
+      }
+    }
+
+    function writeToTextarea(text) {
+      textareaEl.value = text;
+      if (opts.isCreateForm) state.examineAutoFilled = true;
+      textareaEl.focus();
+    }
+
+    function applyComposed() {
+      syncButtonHighlights();
+      writeToTextarea(composeSymptomString(ctrlState.mode, ctrlState.method, ctrlState.organ));
+    }
+
+    function appendPiece(piece) {
+      const cur = textareaEl.value.trim();
+      if (!cur || normalizeVi(cur) === "khong") {
+        writeToTextarea(piece);
+      } else {
+        writeToTextarea(`${cur} + ${piece}`);
+      }
+    }
+
+    appendChk.addEventListener("change", () => {
+      ctrlState.appendMode = appendChk.checked;
+    });
+
+    filterInput.addEventListener("input", () => {
+      ctrlState.filter = filterInput.value;
+      renderOrgans();
+    });
+
+    methodsWrap.addEventListener("click", (e) => {
+      const modeBtn = e.target.closest(".sym-chip-mode");
+      if (modeBtn) {
+        ctrlState.mode = modeBtn.dataset.mode;
+        applyComposed();
+        return;
+      }
+      const methodBtn = e.target.closest(".sym-chip-method");
+      if (methodBtn) {
+        const m = methodBtn.dataset.method;
+        if (ctrlState.appendMode) {
+          appendPiece(m);
+          return;
+        }
+        // Toggle off if clicking the already-active method
+        ctrlState.method = normalizeVi(ctrlState.method) === normalizeVi(m) ? "" : m;
+        applyComposed();
+      }
+    });
+
+    organsWrap.addEventListener("click", (e) => {
+      const orgBtn = e.target.closest(".sym-chip[data-organ]");
+      if (!orgBtn) return;
+      const org = orgBtn.dataset.organ;
+      if (ctrlState.appendMode) {
+        appendPiece(org);
+        return;
+      }
+      // Toggle off if clicking the already-active organ
+      ctrlState.organ = normalizeVi(ctrlState.organ) === normalizeVi(org) ? "" : org;
+      applyComposed();
+    });
+
+    renderOrgans();
+    syncButtonHighlights();
+
+    return {
+      setState(next = {}, shouldWrite = false) {
+        if (typeof next.mode === "string") ctrlState.mode = next.mode;
+        if (typeof next.method === "string") ctrlState.method = next.method;
+        if (typeof next.organ === "string") ctrlState.organ = next.organ;
+        syncButtonHighlights();
+        if (shouldWrite) writeToTextarea(composeSymptomString(ctrlState.mode, ctrlState.method, ctrlState.organ));
+      },
+      selectOrgan(org) {
+        if (ctrlState.appendMode) {
+          appendPiece(org);
+          return;
+        }
+        ctrlState.organ = org;
+        applyComposed();
+      },
+      syncFromText(rawText) {
+        const raw = cleanSpaces(rawText || "");
+        const norm = normalizeVi(raw);
+        ctrlState.mode = /^(tk|tai kham|tkham)\b/.test(norm) ? "TK" : "Khám";
+        ctrlState.method = "";
+        for (const m of SYMPTOM_METHODS) {
+          if (norm.includes(normalizeVi(m))) {
+            ctrlState.method = m;
+            break;
+          }
+        }
+        const extracted = extractOrgansFromSingleSymptom(raw);
+        ctrlState.organ = extracted[0] || "";
+        syncButtonHighlights();
+      },
+      resetToNewPatient() {
+        ctrlState.mode = "Khám";
+        ctrlState.method = "";
+        ctrlState.organ = "";
+        ctrlState.appendMode = false;
+        ctrlState.filter = "";
+        appendChk.checked = false;
+        filterInput.value = "";
+        renderOrgans();
+        syncButtonHighlights();
+      },
+    };
   }
 
   function buildPrimaryTkSymptom(lastSym) {
     const raw = cleanSpaces(lastSym);
     const norm = normalizeVi(raw);
     if (!raw || norm === "khong" || norm === "k") {
-      return { primary: "TK", thayBang: "TK thay băng" };
+      return { primary: "TK", method: "", organ: "", thayBang: "TK thay băng" };
     }
-    const bodyPart = detectBodyPart(norm);
-    const thayBang = bodyPart ? `TK thay băng ${bodyPart}` : "TK thay băng";
+    const extractedOrgans = extractOrgansFromSingleSymptom(raw);
+    const primaryOrgan = extractedOrgans[0] || detectBodyPart(norm);
+    const thayBang = primaryOrgan ? `TK thay băng ${primaryOrgan}` : "TK thay băng";
 
     // If previous visit involved surgery/mổ/tiểu phẫu/rạch -> prioritize TK thay băng!
     if (/\b(mo|tieu phau|rach|cat chi)\b/.test(norm) && !/\bda mo\b/.test(norm)) {
-      return { primary: thayBang, thayBang };
+      return { primary: thayBang, method: "thay băng", organ: primaryOrgan, thayBang };
     }
-    // If previous visit already started with TK / Tái khám -> keep same TK symptom cleanly
-    if (/^(tk|tai kham)\b/i.test(norm)) {
-      const cleaned = raw.replace(/^(tk|t\.?k\.?|tái khám|tkhám)\s*[-:]?\s*/i, "").trim();
-      return { primary: cleaned ? `TK ${cleaned}` : "TK", thayBang };
+    // Check if previous visit had an explicit method like lấy KQ FNA / lấy thuốc / thay băng
+    let detectedMethod = "";
+    for (const m of SYMPTOM_METHODS) {
+      if (norm.includes(normalizeVi(m)) && !/\bda mo\b/.test(norm)) {
+        detectedMethod = m;
+        break;
+      }
     }
-    // If previous visit started with Khám / Tkhám -> convert Khám ... to TK ...
-    if (/^(kham|tkham)\b/i.test(norm)) {
-      const cleaned = raw.replace(/^(t?khám)\s*[-:]?\s*/i, "").trim();
-      return { primary: cleaned ? `TK ${cleaned}` : "TK", thayBang };
+    // If previous visit already started with TK / Tái khám / Tkhám -> keep clean TK symptom
+    if (/^(tk|tai kham|tkham)\b/i.test(norm)) {
+      const cleaned = raw.replace(/^(tk|t\.?k\.?|tái\s*khám|tkhám)\s*[-:]?\s*/i, "").trim();
+      return { primary: cleaned ? `TK ${cleaned}` : "TK", method: detectedMethod, organ: primaryOrgan, thayBang };
     }
-    return { primary: `TK ${raw}`, thayBang };
+    // If previous visit started with Khám -> convert Khám ... to TK ...
+    if (/^kham\b/i.test(norm)) {
+      const cleaned = raw.replace(/^khám\s*[-:]?\s*/i, "").trim();
+      return { primary: cleaned ? `TK ${cleaned}` : "TK", method: detectedMethod, organ: primaryOrgan, thayBang };
+    }
+    return { primary: `TK ${raw}`, method: detectedMethod, organ: primaryOrgan, thayBang };
   }
 
   function applyReturningPatientTkSuggestions(p) {
@@ -492,7 +819,14 @@
 
     const lastSym = cleanSpaces(p.last_symptoms || "");
     const lastDrugs = (p.last_drugs_text || "").trim();
-    const { primary, thayBang } = buildPrimaryTkSymptom(lastSym);
+    const { primary, method, organ } = buildPrimaryTkSymptom(lastSym);
+    const recentOrgans = extractRecentOrgansForPatient(p);
+    const activeOrgan = organ || recentOrgans[0] || "";
+
+    // Sync the standard Symptom Keyword Builder below into TK mode with this patient's latest organ pre-selected!
+    if (symptomControllers.create) {
+      symptomControllers.create.setState({ mode: "TK", method, organ: activeOrgan }, false);
+    }
 
     // Auto-fill #examine with #1 prioritized TK suggestion (only if field is default/empty/previously auto-filled)
     const curVal = examEl.value.trim();
@@ -503,30 +837,19 @@
 
     const vc = p.visit_count || 1;
     const lastDateStr = p.last_visit_date ? formatDisplayDate(p.last_visit_date) : "";
-    infoEl.textContent = `Bệnh nhân cũ (đã khám ${vc} lần${lastDateStr ? ", gần nhất " + lastDateStr : ""}) • Triệu chứng gần nhất: "${lastSym || "Không"}" — Ưu tiên TK:`;
+    infoEl.textContent = `Bệnh nhân cũ (đã khám ${vc} lần${lastDateStr ? ", gần nhất " + lastDateStr : ""}) • Gần nhất: "${lastSym || "Không"}" — Ưu tiên TK & cơ quan gần nhất:`;
 
-    const chipDefs = [];
-    const seen = new Set();
-    const addChip = (label, value, isPrimary = false) => {
-      const k = normalizeVi(value);
-      if (seen.has(k)) return;
-      seen.add(k);
-      chipDefs.push({ label, value, isPrimary });
-    };
+    let html = `<button type="button" class="tk-chip tk-chip-primary" data-sym="${escapeHtml(primary)}">${escapeHtml(primary)} (Ưu tiên)</button>`;
 
-    addChip(primary + " (Ưu tiên)", primary, true);
-    addChip(thayBang, thayBang, false);
-    if (thayBang !== "TK thay băng") addChip("TK thay băng", "TK thay băng", false);
-    addChip("TK lấy thuốc", "TK lấy thuốc", false);
-    addChip("TK lấy KQ FNA", "TK lấy KQ FNA", false);
-    addChip("TK lấy KQ GPB", "TK lấy KQ GPB", false);
-
-    let html = chipDefs
-      .map(
-        (c) =>
-          `<button type="button" class="tk-chip ${c.isPrimary ? "tk-chip-primary" : ""}" data-sym="${escapeHtml(c.value)}">${escapeHtml(c.label)}</button>`
-      )
-      .join("");
+    if (recentOrgans.length) {
+      html += recentOrgans
+        .map((org, idx) => {
+          const isAct = normalizeVi(org) === normalizeVi(activeOrgan);
+          const lbl = idx === 0 ? `${org} (gần nhất)` : org;
+          return `<button type="button" class="tk-chip tk-chip-organ ${isAct ? "active" : ""}" data-organ="${escapeHtml(org)}" title="Bấm để ghép cơ quan này với phương pháp bên dưới">${escapeHtml(lbl)}</button>`;
+        })
+        .join("");
+    }
 
     if (lastDrugs && normalizeVi(lastDrugs) !== "khong") {
       html += `<button type="button" class="tk-chip tk-chip-drug" id="btnReuseLastDrugs" title="${escapeHtml(lastDrugs)}">Dùng lại đơn thuốc lần trước</button>`;
@@ -537,9 +860,23 @@
 
     chipsEl.querySelectorAll(".tk-chip[data-sym]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        examEl.value = btn.getAttribute("data-sym");
+        const val = btn.getAttribute("data-sym");
+        examEl.value = val;
         state.examineAutoFilled = true;
+        if (symptomControllers.create) symptomControllers.create.syncFromText(val);
         examEl.focus();
+      });
+    });
+
+    chipsEl.querySelectorAll(".tk-chip-organ[data-organ]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const org = btn.getAttribute("data-organ");
+        if (symptomControllers.create) {
+          symptomControllers.create.selectOrgan(org);
+        } else {
+          examEl.value = `TK ${org}`;
+          examEl.focus();
+        }
       });
     });
 
@@ -798,6 +1135,7 @@
       state.examineAutoFilled = false;
       const stripEl = document.getElementById("tkQuickStrip");
       if (stripEl) stripEl.classList.add("hidden");
+      if (symptomControllers.create) symptomControllers.create.resetToNewPatient();
       resetDrugRows(createDrugRowsEl);
       document.getElementById("protocol").value = "Không";
     }
@@ -1008,6 +1346,9 @@
     document.getElementById("editAddress").value = v.address || "Không";
     document.getElementById("editExamine").value = v.symptoms || "Không";
     document.getElementById("editProtocol").value = v.protocol || "Không";
+    if (symptomControllers.edit) {
+      symptomControllers.edit.syncFromText(v.symptoms || "");
+    }
     setDrugRowsFromText(
       document.getElementById("editDrugRows"),
       v.drugs_text || "Không",
@@ -1764,6 +2105,16 @@
 
   async function bootstrap() {
     initTabs();
+    symptomControllers.create = createSymptomBuilderController(
+      document.getElementById("createSymptomPanel"),
+      document.getElementById("examine"),
+      { idPrefix: "createSym", isCreateForm: true }
+    );
+    symptomControllers.edit = createSymptomBuilderController(
+      document.getElementById("editSymptomPanel"),
+      document.getElementById("editExamine"),
+      { idPrefix: "editSym", isCreateForm: false }
+    );
     initPatientSearch();
     initPatientForm();
     initTableControls();

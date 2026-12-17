@@ -73,12 +73,13 @@
             </div>
 
             <div class="form-group col-span-2">
-              <label for="examine">Khám bệnh <span class="sub-label">(BN cũ tự gợi ý TK theo lần gần nhất)</span></label>
-              <textarea id="examine" name="examine" rows="4" placeholder="Mô tả triệu chứng">Không</textarea>
+              <label for="examine">Khám bệnh <span class="sub-label">(Chọn nhanh Phương pháp &amp; Cơ quan bên dưới, hoặc gõ tự do)</span></label>
+              <textarea id="examine" name="examine" rows="3" placeholder="Mô tả triệu chứng">Không</textarea>
               <div id="tkQuickStrip" class="tk-quick-strip hidden">
                 <div class="tk-strip-head" id="tkStripInfo"></div>
                 <div class="tk-chips" id="tkChipsWrap"></div>
               </div>
+              <div id="createSymptomPanel" class="symptom-quick-panel"></div>
             </div>
 
             <div class="form-group col-span-2">
@@ -528,8 +529,9 @@
             <input type="text" id="editProtocol" />
           </div>
           <div class="form-group col-span-2">
-            <label for="editExamine">Khám bệnh</label>
-            <textarea id="editExamine" rows="4"></textarea>
+            <label for="editExamine">Khám bệnh <span class="sub-label">(Chọn nhanh Phương pháp &amp; Cơ quan hoặc gõ tự do)</span></label>
+            <textarea id="editExamine" rows="3"></textarea>
+            <div id="editSymptomPanel" class="symptom-quick-panel compact"></div>
           </div>
           <div class="form-group col-span-2">
             <label>Thuốc <span class="sub-label">(Chọn Combo nhanh hoặc chọn từng thuốc + số lượng)</span></label>

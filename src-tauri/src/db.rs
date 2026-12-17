@@ -37,6 +37,7 @@ pub struct Patient {
     pub last_symptoms: String,
     pub last_drugs_text: String,
     pub last_protocol: String,
+    pub recent_symptoms: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -725,10 +726,41 @@ impl Store {
                     last_symptoms: row.get(7)?,
                     last_drugs_text: row.get(8)?,
                     last_protocol: row.get(9)?,
+                    recent_symptoms: Vec::new(),
                 })
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        let mut list = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
+
+        let mut sym_stmt = self
+            .conn
+            .prepare(
+                "SELECT symptoms FROM visits
+                 WHERE patient_id = ?1 AND TRIM(COALESCE(symptoms, '')) != '' AND LOWER(TRIM(symptoms)) != 'không'
+                 ORDER BY visit_date DESC, id DESC
+                 LIMIT 10",
+            )
+            .map_err(|e| e.to_string())?;
+
+        for p in list.iter_mut() {
+            let mut seen = std::collections::HashSet::new();
+            let mut rec = Vec::new();
+            if let Ok(srows) = sym_stmt.query_map(params![p.id], |r| r.get::<_, String>(0)) {
+                for s in srows.flatten() {
+                    let trimmed = s.trim().to_string();
+                    let key = normalize_vi(&trimmed);
+                    if !trimmed.is_empty() && key != "khong" && seen.insert(key) {
+                        rec.push(trimmed);
+                        if rec.len() >= 6 {
+                            break;
+                        }
+                    }
+                }
+            }
+            p.recent_symptoms = rec;
+        }
+        Ok(list)
     }
 
     pub fn list_drug_combos(&self) -> Result<Vec<DrugCombo>, String> {

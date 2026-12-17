@@ -10,15 +10,23 @@ Phần mềm quản lý phòng khám chạy **100% Offline** với **cửa sổ 
 - **Lưu trữ 2 lớp + Mã hóa AES-256-GCM**: SQLite (`clinic.db`) + tự động phân mảnh JSON theo tháng/năm (`data/json/YYYY/YYYY-MM.json`) + mở khóa/xuất gói mã hóa `data/clinic_data.enc` tương thích 100% với bản Go.
 
 ## Tải file chạy ngay (`.exe` / `.zip`)
-Vào mục **Releases** -> chọn bản mới nhất (`v1.4.0`):
-- Tải **`ClinicOffline-Tauri-v1.4.0-ReadyToUse.zip`** (có sẵn `.exe` + dữ liệu mã hóa AES-256 `data/clinic_data.enc`, giải nén và nhập mật khẩu phòng khám 1 lần đầu là dùng ngay).
-- Hoặc tải riêng **`ClinicOffline-Tauri.exe`** nếu muốn chạy với database trắng mới.
+Vào mục **Releases** -> chọn bản mới nhất (`v1.5.0`):
+- Tải **`ClinicOffline-Tauri-v1.5.0-ReadyToUse.zip`** (có sẵn `.exe` + dữ liệu mã hóa AES-256 `data/clinic_data.enc`, giải nén và nhập mật khẩu phòng khám 1 lần đầu là dùng ngay).
+- Hoặc tải riêng **`ClinicOffline-Tauri.exe`** nếu muốn cập nhật file chạy và giữ nguyên database cũ (`data/clinic.db`).
 
 > Xem hướng dẫn sử dụng chi tiết tại [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md).
 
 ---
 
 ## Lịch sử thay đổi (Changelog)
+
+### `17/12/2026` — `v1.5.0` (Bộ từ khóa Phương pháp & Cơ quan/Bệnh 1 chạm cho cả BN mới & BN cũ)
+- **Bộ từ khóa Khám bệnh 2 tầng (luôn sẵn sàng cho cả BN mới & BN cũ, ở cả Form Nhập mới lẫn Hộp Sửa):**
+  - **Hàng Phương pháp:** Chuyển nhanh **`Khám (BN mới)`** / **`TK (Tái khám)`** + 13 phương pháp phổ biến nhất từ dữ liệu thực tế (`thay băng`, `lấy thuốc`, `mổ`, `cắt chỉ`, `FNA`, `lấy KQ FNA`, `gởi GPB`, `lấy KQ GPB`, `lấy KQ HMMD`, `hút dịch`, `sau mổ`, `siêu âm`, `tư vấn mổ BV`) + tùy chọn **`Nối thêm (+)`** (VD: `Mổ u lưng + gởi GPB`).
+  - **Hàng Cơ quan / Loại bệnh:** 34 từ khóa phân màu theo 3 nhóm (**Nhóm K**: `K vú`, `K phổi`, `K tuyến giáp`, `K tử cung`, `K trực tràng`, `K đại tràng`...; **Nhóm Tuyến giáp / Cổ / Hạch**: `tuyến giáp`, `bướu cổ`, `u hạch nách`, `hạch cổ`...; **Nhóm U / Bộ phận**: `u vú`, `u nách`, `u lưng`, `u môi bé`, `u đùi`...) kèm ô **lọc nhanh không dấu** (`phoi`, `nach`, `moi`, `giap`...).
+- **Tự trích cơ quan gần nhất cho Bệnh nhân cũ (`recent_symptoms`):**
+  - Nâng cấp command `search_patients` trả kèm lịch sử tối đa 6 triệu chứng gần nhất của bệnh nhân (hỗ trợ chuẩn cả tiền tố viết tắt `Tkhám`).
+  - Khi chọn BN cũ (VD: `Hoàng Thị Bích Liên`): khung xanh trên cùng ưu tiên hiện **`TK u môi bé (Ưu tiên)`** + các **cơ quan gần nhất của chính BN đó** (`u môi bé (gần nhất)`, `u đùi`...) + **`Dùng lại đơn thuốc lần trước`**, đồng thời giữ đầy đủ bảng Phương pháp & Cơ quan bên dưới để bấm 1 chạm ghép ngay (VD bấm `thay băng` → `TK thay băng u môi bé`).
 
 ### `17/12/2026` — `v1.4.0` (Tối ưu thao tác nhập liệu: Combo thuốc & Tự gợi ý TK)
 - **Combo thuốc 1 chạm (`drug_combos`, tự động nâng cấp DB `user_version = 2`):**

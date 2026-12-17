@@ -899,6 +899,173 @@ mark {
   border-color: var(--primary);
 }
 
+.tk-chip-organ {
+  border-color: #f59e0b;
+  color: #92400e;
+  background: #fffbeb;
+}
+
+.tk-chip-organ:hover,
+.tk-chip-organ.active {
+  background: #d97706;
+  color: #ffffff;
+  border-color: #d97706;
+}
+
+/* Symptom Quick Keyword Builder (Methods + Organs/Conditions) */
+.symptom-quick-panel {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.symptom-quick-panel.compact .sym-organ-chips {
+  max-height: 76px;
+}
+
+.sym-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sym-section-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+  letter-spacing: 0.2px;
+}
+
+.sym-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sym-filter-input {
+  padding: 3px 8px !important;
+  font-size: 12px !important;
+  width: 175px;
+  border-radius: 999px !important;
+  background: #ffffff;
+}
+
+.sym-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sym-organ-chips {
+  max-height: 112px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sym-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.3;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.sym-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: #eff6ff;
+}
+
+.sym-chip-mode {
+  border-color: #94a3b8;
+  background: #e2e8f0;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.sym-chip-mode.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.sym-chip-mode[data-mode="TK"].active {
+  background: #15803d;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+.sym-chip-method {
+  border-color: #93c5fd;
+  color: #1e40af;
+  background: #eff6ff;
+}
+
+.sym-chip-method.active,
+.sym-chip-method:hover {
+  background: #1d4ed8;
+  color: #ffffff;
+  border-color: #1d4ed8;
+}
+
+.sym-chip-k {
+  border-color: #fca5a5;
+  color: #991b1b;
+  background: #fef2f2;
+}
+
+.sym-chip-k.active,
+.sym-chip-k:hover {
+  background: #dc2626;
+  color: #ffffff;
+  border-color: #dc2626;
+}
+
+.sym-chip-neck {
+  border-color: #c4b5fd;
+  color: #5b21b6;
+  background: #f5f3ff;
+}
+
+.sym-chip-neck.active,
+.sym-chip-neck:hover {
+  background: #7c3aed;
+  color: #ffffff;
+  border-color: #7c3aed;
+}
+
+.sym-chip-organ {
+  border-color: #99f6e4;
+  color: #115e59;
+  background: #f0fdfa;
+}
+
+.sym-chip-organ.active,
+.sym-chip-organ:hover {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+
+.sym-divider {
+  border: none;
+  border-top: 1px dashed #cbd5e1;
+  margin: 1px 0;
+}
+
 .modal-wide {
   max-width: 1120px;
 }
