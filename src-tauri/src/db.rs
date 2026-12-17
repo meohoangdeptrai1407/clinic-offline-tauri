@@ -1,4 +1,4 @@
-use crate::seed::{DEFAULT_DRUG_COMBOS, DEFAULT_LOCATIONS, DEFAULT_MEDICINES};
+use crate::seed::{DEFAULT_DRUG_COMBOS, DEFAULT_LOCATIONS, DEFAULT_MEDICINES, DEFAULT_SYMPTOM_KEYWORDS};
 use chrono::Local;
 use regex::Regex;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Transaction};
@@ -60,6 +60,24 @@ pub struct MinedCombo {
     pub items: Vec<ComboItem>,
     pub count: usize,
     pub percentage: f64,
+}
+
+#[derive(Serialize)]
+pub struct SymptomKeyword {
+    pub id: i64,
+    pub kind: String,
+    pub label: String,
+    pub category: String,
+    pub sort_order: i64,
+    pub is_auto: i64,
+}
+
+#[derive(Serialize)]
+pub struct MinedSymptomKeyword {
+    pub label: String,
+    pub category: String,
+    pub count: usize,
+    pub in_keywords: bool,
 }
 
 #[derive(Deserialize)]
@@ -367,7 +385,55 @@ impl Store {
         }
         if version < 2 {
             self.migrate_v2()?;
+            version = 2;
         }
+        if version < 3 {
+            self.migrate_v3()?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v3(&mut self) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS symptom_keywords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                label TEXT NOT NULL,
+                label_norm TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'organ',
+                sort_order INTEGER NOT NULL DEFAULT 100,
+                is_auto INTEGER NOT NULL DEFAULT 0,
+                is_hidden INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(kind, label_norm)
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let existing: i64 = tx
+            .query_row("SELECT COUNT(*) FROM symptom_keywords", [], |r| r.get(0))
+            .unwrap_or(0);
+        if existing == 0 {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO symptom_keywords(kind, label, label_norm, category, sort_order, is_auto, is_hidden)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)",
+                )
+                .map_err(|e| e.to_string())?;
+            for kw in DEFAULT_SYMPTOM_KEYWORDS {
+                stmt.execute(params![
+                    kw.kind,
+                    kw.label,
+                    normalize_vi(kw.label),
+                    kw.category,
+                    kw.sort_order
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute_batch("PRAGMA user_version = 3;")
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -972,6 +1038,7 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())?;
         let ym = parse_date_to_iso(&input.visit_date)[..7].to_string();
         let _ = self.sync_visit_month_json(&ym);
+        self.auto_learn_symptom_keywords(&input.symptoms);
         Ok(id)
     }
 
@@ -1039,6 +1106,7 @@ impl Store {
                 let _ = self.sync_visit_month_json(&oym);
             }
         }
+        self.auto_learn_symptom_keywords(&input.symptoms);
         Ok(())
     }
 
@@ -1819,4 +1887,333 @@ impl Store {
             location_count,
         })
     }
+
+    pub fn auto_learn_symptom_keywords(&self, symptoms: &str) {
+        let phrases = extract_symptom_organ_phrases(symptoms);
+        if phrases.is_empty() {
+            return;
+        }
+        let mut candidates: HashMap<String, String> = HashMap::new();
+        for p in phrases {
+            let norm = normalize_vi(&p);
+            let exists: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM symptom_keywords WHERE kind = 'organ' AND label_norm = ?1",
+                    params![norm],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists == 0 {
+                candidates.insert(norm, p);
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+
+        let mut stmt = match self
+            .conn
+            .prepare("SELECT symptoms FROM visits WHERE TRIM(COALESCE(symptoms, '')) != ''")
+        {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for sym in rows.flatten() {
+                for ph in extract_symptom_organ_phrases(&sym) {
+                    let n = normalize_vi(&ph);
+                    if candidates.contains_key(&n) {
+                        *counts.entry(n).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        for (norm, label) in candidates {
+            if *counts.get(&norm).unwrap_or(&0) >= 2 {
+                let cat = infer_organ_category(&norm);
+                let _ = self.conn.execute(
+                    "INSERT OR IGNORE INTO symptom_keywords(kind, label, label_norm, category, sort_order, is_auto, is_hidden)
+                     VALUES ('organ', ?1, ?2, ?3, 200, 1, 0)",
+                    params![label, norm, cat],
+                );
+            }
+        }
+    }
+
+    pub fn list_symptom_keywords(&self) -> Result<Vec<SymptomKeyword>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, kind, label, category, sort_order, is_auto
+                 FROM symptom_keywords
+                 WHERE is_hidden = 0
+                 ORDER BY kind ASC, sort_order ASC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SymptomKeyword {
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    label: r.get(2)?,
+                    category: r.get(3)?,
+                    sort_order: r.get(4)?,
+                    is_auto: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn save_symptom_keyword(
+        &self,
+        id: i64,
+        kind: &str,
+        label: &str,
+        category: &str,
+        sort_order: i64,
+    ) -> Result<i64, String> {
+        let k_low = kind.trim().to_lowercase();
+        let kind_clean = if k_low == "method" { "method" } else { "organ" };
+        let label_clean = clean_spaces(label);
+        if label_clean.is_empty() {
+            return Err("Tên từ khóa không được để trống".to_string());
+        }
+        let norm = normalize_vi(&label_clean);
+        let c_low = category.trim().to_lowercase();
+        let cat_clean = if kind_clean == "method" {
+            "method".to_string()
+        } else if c_low == "k" || c_low == "neck" || c_low == "organ" {
+            c_low
+        } else {
+            infer_organ_category(&norm).to_string()
+        };
+        let ord = if sort_order > 0 { sort_order } else { 100 };
+
+        if id > 0 {
+            self.conn
+                .execute(
+                    "UPDATE symptom_keywords
+                     SET kind = ?1, label = ?2, label_norm = ?3, category = ?4, sort_order = ?5, is_auto = 0, is_hidden = 0
+                     WHERE id = ?6",
+                    params![kind_clean, label_clean, norm, cat_clean, ord, id],
+                )
+                .map_err(|e| e.to_string())?;
+            return Ok(id);
+        }
+
+        if let Ok(Some(existing_id)) = self
+            .conn
+            .query_row(
+                "SELECT id FROM symptom_keywords WHERE kind = ?1 AND label_norm = ?2",
+                params![kind_clean, norm],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+        {
+            self.conn
+                .execute(
+                    "UPDATE symptom_keywords
+                     SET label = ?1, category = ?2, sort_order = ?3, is_auto = 0, is_hidden = 0
+                     WHERE id = ?4",
+                    params![label_clean, cat_clean, ord, existing_id],
+                )
+                .map_err(|e| e.to_string())?;
+            return Ok(existing_id);
+        }
+
+        self.conn
+            .execute(
+                "INSERT INTO symptom_keywords(kind, label, label_norm, category, sort_order, is_auto, is_hidden)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)",
+                params![kind_clean, label_clean, norm, cat_clean, ord],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn delete_symptom_keyword(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE symptom_keywords SET is_hidden = 1 WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn mine_symptom_keywords(
+        &self,
+        min_count: usize,
+        limit: usize,
+    ) -> Result<Vec<MinedSymptomKeyword>, String> {
+        let min_c = if min_count == 0 { 2 } else { min_count };
+        let lim = if limit == 0 { 40 } else { limit };
+
+        let mut active_set = std::collections::HashSet::new();
+        if let Ok(mut kstmt) = self
+            .conn
+            .prepare("SELECT label_norm FROM symptom_keywords WHERE kind = 'organ' AND is_hidden = 0")
+        {
+            if let Ok(rows) = kstmt.query_map([], |r| r.get::<_, String>(0)) {
+                for n in rows.flatten() {
+                    active_set.insert(n);
+                }
+            }
+        }
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT symptoms FROM visits WHERE TRIM(COALESCE(symptoms, '')) != ''")
+            .map_err(|e| e.to_string())?;
+        let mut stats: HashMap<String, (usize, HashMap<String, usize>)> = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for sym in rows.flatten() {
+            for ph in extract_symptom_organ_phrases(&sym) {
+                let n = normalize_vi(&ph);
+                let entry = stats.entry(n).or_insert_with(|| (0, HashMap::new()));
+                entry.0 += 1;
+                *entry.1.entry(ph).or_insert(0) += 1;
+            }
+        }
+
+        let mut out: Vec<MinedSymptomKeyword> = Vec::new();
+        for (norm, (cnt, variants)) in stats {
+            if cnt < min_c {
+                continue;
+            }
+            let best_label = variants
+                .into_iter()
+                .max_by_key(|(_, vc)| *vc)
+                .map(|(k, _)| k)
+                .unwrap_or_else(|| norm.clone());
+            out.push(MinedSymptomKeyword {
+                label: best_label,
+                category: infer_organ_category(&norm).to_string(),
+                count: cnt,
+                in_keywords: active_set.contains(&norm),
+            });
+        }
+        out.sort_by(|a, b| {
+            a.in_keywords
+                .cmp(&b.in_keywords)
+                .then_with(|| b.count.cmp(&a.count))
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        if out.len() > lim {
+            out.truncate(lim);
+        }
+        Ok(out)
+    }
+}
+
+fn sym_lead_prefix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^\s*(t\.?k\.?|tái\s*khám|tkhám|khám)\s*[-:.,]*\s*").unwrap())
+}
+
+fn sym_lead_method_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*(thay\s*băng|lấy\s*thuốc|sau\s*mổ|mổ|tiểu\s*phẫu|cắt\s*chỉ|rạch|hút\s*dịch|chọc\s*hút|lấy\s*kq(\s*(fna|gpb|hmmd))?|g[ởử]i\s*gpb|fna|siêu\s*âm|tư\s*vấn\s*mổ\s*bv)\s*[-:.,]*\s*")
+            .unwrap()
+    })
+}
+
+fn sym_trail_method_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*\+?\s*(g[ởử]i\s*gpb|lấy\s*kq(\s*(fna|gpb|hmmd))?|lấy\s*thuốc|xét\s*nghiệm\s*fna|fna|hút\s*dịch)\s*$")
+            .unwrap()
+    })
+}
+
+fn sym_inner_tk_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(tk|t\.?k\.?|tkhám)\b").unwrap())
+}
+
+fn sym_split_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[+,;]+").unwrap())
+}
+
+fn is_ignored_symptom_norm(norm: &str) -> bool {
+    matches!(
+        norm,
+        "" | "khong"
+            | "k"
+            | "tk"
+            | "kham"
+            | "tkham"
+            | "thay bang"
+            | "lay thuoc"
+            | "mo"
+            | "sau mo"
+            | "cat chi"
+            | "fna"
+            | "lay kq"
+            | "lay kq fna"
+            | "lay kq gpb"
+            | "lay kq hmmd"
+            | "goi gpb"
+            | "gui gpb"
+            | "hut dich"
+            | "sieu am"
+            | "va hmmd"
+            | "xem kq fna"
+            | "zalo"
+            | "tu van mo bv"
+            | "da mo"
+            | "bv"
+    )
+}
+
+fn extract_symptom_organ_phrases(raw: &str) -> Vec<String> {
+    let s0 = clean_spaces(raw);
+    if s0.is_empty() || normalize_vi(&s0) == "khong" {
+        return Vec::new();
+    }
+    let s1 = sym_lead_prefix_re().replace_all(&s0, "");
+    let s2 = sym_lead_method_re().replace_all(&s1, "");
+    let s3 = sym_trail_method_re().replace_all(&s2, "");
+    let s4 = sym_inner_tk_re().replace_all(&s3, " ");
+    let s5 = s4.replace(['(', ')'], " ");
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for part in sym_split_re().split(&s5) {
+        let p1 = clean_spaces(part)
+            .trim_matches(|c: char| "-:.,;+ ".contains(c))
+            .to_string();
+        let p2 = sym_lead_method_re().replace_all(&p1, "");
+        let c = clean_spaces(&p2)
+            .trim_matches(|c: char| "-:.,;+ ".contains(c))
+            .to_string();
+        let char_len = c.chars().count();
+        let norm = normalize_vi(&c);
+        if char_len < 2 || char_len > 36 || is_ignored_symptom_norm(&norm) {
+            continue;
+        }
+        if seen.insert(norm) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn infer_organ_category(norm: &str) -> &'static str {
+    if norm.starts_with("k ") {
+        return "k";
+    }
+    for kw in ["giap", "buou co", "hach", "sau gay", "mang tai", "u co"] {
+        if norm.contains(kw) {
+            return "neck";
+        }
+    }
+    "organ"
 }

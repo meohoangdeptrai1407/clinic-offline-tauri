@@ -110,9 +110,10 @@
 
   // -------------------- Application State --------------------
   const state = {
-    locations: [], // { id, name, name_norm, category }
-    medicines: [], // { id, name, name_norm, is_active }
-    combos: [],    // { id, name, items: [{ medicine_name, quantity }], sort_order }
+    locations: [],       // { id, name, name_norm, category }
+    medicines: [],       // { id, name, name_norm, is_active }
+    combos: [],          // { id, name, items: [{ medicine_name, quantity }], sort_order }
+    symptomKeywords: [], // { id, kind, label, category, sort_order, is_auto }
     page: 1,
     pageSize: 50,
     totalVisits: 0,
@@ -503,6 +504,18 @@
 
   const symptomControllers = { create: null, edit: null };
 
+  function getActiveSymptomMethods() {
+    const dbMethods = (state.symptomKeywords || []).filter((k) => k.kind === "method").map((k) => k.label);
+    return dbMethods.length ? dbMethods : SYMPTOM_METHODS;
+  }
+
+  function getActiveSymptomOrgans() {
+    const dbOrgans = (state.symptomKeywords || [])
+      .filter((k) => k.kind === "organ")
+      .map((k) => ({ label: k.label, cat: k.category || "organ", is_auto: k.is_auto || 0 }));
+    return dbOrgans.length ? dbOrgans : SYMPTOM_ORGANS;
+  }
+
   function detectBodyPart(symNorm) {
     const parts = [
       ["moi be", "môi bé"], ["tuyen giap", "tuyến giáp"], ["hach nach", "hạch nách"],
@@ -599,6 +612,9 @@
     };
 
     const uid = opts.idPrefix || "sym";
+    const manageShortcutHtml = opts.isCreateForm
+      ? `<button type="button" id="${uid}ManageKwBtn" class="btn-link">Sửa / Thêm từ khóa</button>`
+      : "";
     panelEl.innerHTML = `
       <div class="sym-section-head">
         <span class="sym-section-title">Loại khám &amp; Phương pháp</span>
@@ -606,13 +622,10 @@
           <label class="inline-check" title="Bật để nối thêm từ khóa vào cuối ô Khám bệnh bằng dấu +">
             <input type="checkbox" id="${uid}AppendChk" /> Nối thêm (+)
           </label>
+          ${manageShortcutHtml}
         </div>
       </div>
-      <div class="sym-chips" id="${uid}MethodsWrap">
-        <button type="button" class="sym-chip sym-chip-mode active" data-mode="Khám">Khám (BN mới)</button>
-        <button type="button" class="sym-chip sym-chip-mode" data-mode="TK">TK (Tái khám)</button>
-        ${SYMPTOM_METHODS.map((m) => `<button type="button" class="sym-chip sym-chip-method" data-method="${escapeHtml(m)}">${escapeHtml(m)}</button>`).join("")}
-      </div>
+      <div class="sym-chips" id="${uid}MethodsWrap"></div>
       <hr class="sym-divider" />
       <div class="sym-section-head">
         <span class="sym-section-title">Cơ quan / Loại bệnh thường gặp</span>
@@ -627,12 +640,37 @@
     const methodsWrap = panelEl.querySelector(`#${uid}MethodsWrap`);
     const organsWrap = panelEl.querySelector(`#${uid}OrgansWrap`);
     const filterInput = panelEl.querySelector(`#${uid}OrganFilter`);
+    const manageBtn = panelEl.querySelector(`#${uid}ManageKwBtn`);
+    if (manageBtn) {
+      manageBtn.addEventListener("click", () => {
+        const tabBtn = document.querySelector('.tab-btn[data-tab="tab-settings"]');
+        if (tabBtn) tabBtn.click();
+        setTimeout(() => {
+          const card = document.getElementById("symptomKeywordManagerCard");
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 80);
+      });
+    }
+
+    function renderMethods() {
+      const methods = getActiveSymptomMethods();
+      methodsWrap.innerHTML =
+        `<button type="button" class="sym-chip sym-chip-mode ${ctrlState.mode === "Khám" ? "active" : ""}" data-mode="Khám">Khám (BN mới)</button>` +
+        `<button type="button" class="sym-chip sym-chip-mode ${ctrlState.mode === "TK" ? "active" : ""}" data-mode="TK">TK (Tái khám)</button>` +
+        methods
+          .map((m) => {
+            const isAct = normalizeVi(m) === normalizeVi(ctrlState.method);
+            return `<button type="button" class="sym-chip sym-chip-method ${isAct ? "active" : ""}" data-method="${escapeHtml(m)}">${escapeHtml(m)}</button>`;
+          })
+          .join("");
+    }
 
     function renderOrgans() {
       const q = normalizeVi(ctrlState.filter);
+      const allOrgans = getActiveSymptomOrgans();
       const filtered = q
-        ? SYMPTOM_ORGANS.filter((item) => normalizeVi(item.label).includes(q))
-        : SYMPTOM_ORGANS;
+        ? allOrgans.filter((item) => normalizeVi(item.label).includes(q))
+        : allOrgans;
       if (!filtered.length) {
         organsWrap.innerHTML = `<span class="muted small-text">Không có từ khóa khớp "${escapeHtml(ctrlState.filter)}" — bạn có thể gõ trực tiếp ở ô trên.</span>`;
         return;
@@ -641,7 +679,8 @@
       organsWrap.innerHTML = filtered
         .map((item) => {
           const isAct = activeOrganNorm && normalizeVi(item.label) === activeOrganNorm;
-          return `<button type="button" class="sym-chip sym-chip-${item.cat} ${isAct ? "active" : ""}" data-organ="${escapeHtml(item.label)}">${escapeHtml(item.label)}</button>`;
+          const autoTip = item.is_auto ? ' title="Tự động học từ sổ khám thực tế"' : "";
+          return `<button type="button" class="sym-chip sym-chip-${item.cat} ${isAct ? "active" : ""}" data-organ="${escapeHtml(item.label)}"${autoTip}>${escapeHtml(item.label)}</button>`;
         })
         .join("");
     }
@@ -727,10 +766,16 @@
       applyComposed();
     });
 
+    renderMethods();
     renderOrgans();
     syncButtonHighlights();
 
     return {
+      refreshKeywords() {
+        renderMethods();
+        renderOrgans();
+        syncButtonHighlights();
+      },
       setState(next = {}, shouldWrite = false) {
         if (typeof next.mode === "string") ctrlState.mode = next.mode;
         if (typeof next.method === "string") ctrlState.method = next.method;
@@ -751,7 +796,7 @@
         const norm = normalizeVi(raw);
         ctrlState.mode = /^(tk|tai kham|tkham)\b/.test(norm) ? "TK" : "Khám";
         ctrlState.method = "";
-        for (const m of SYMPTOM_METHODS) {
+        for (const m of getActiveSymptomMethods()) {
           if (norm.includes(normalizeVi(m))) {
             ctrlState.method = m;
             break;
@@ -791,7 +836,7 @@
     }
     // Check if previous visit had an explicit method like lấy KQ FNA / lấy thuốc / thay băng
     let detectedMethod = "";
-    for (const m of SYMPTOM_METHODS) {
+    for (const m of getActiveSymptomMethods()) {
       if (norm.includes(normalizeVi(m)) && !/\bda mo\b/.test(norm)) {
         detectedMethod = m;
         break;
@@ -1184,7 +1229,13 @@
         state.page = 1;
         await loadVisits();
         await loadMedicines(); // in case a new custom medicine was auto-registered
-        showToast("Đã lưu thông tin khám bệnh thành công!", "success");
+        const prevKwCount = (state.symptomKeywords || []).length;
+        await loadSymptomKeywords();
+        if (state.symptomKeywords.length > prevKwCount) {
+          showToast("Đã lưu & tự động học thêm từ khóa bệnh mới vào khung chọn nhanh!", "success");
+        } else {
+          showToast("Đã lưu thông tin khám bệnh thành công!", "success");
+        }
       } catch (err) {
         showToast("Lỗi lưu dữ liệu: " + err.message, "error");
       } finally {
@@ -1404,6 +1455,7 @@
         closeEditModal();
         await loadVisits();
         await loadMedicines();
+        await loadSymptomKeywords();
         showToast("Đã cập nhật bản ghi thành công!", "success");
       } catch (err) {
         showToast("Lỗi cập nhật: " + err.message, "error");
@@ -2075,7 +2127,7 @@
       try {
         const res = await invokeBackend("unlock_encrypted_bundle", { password: pw });
         closeUnlockModal();
-        await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSystemInfo()]);
+        await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSymptomKeywords(), loadSystemInfo()]);
         state.page = 1;
         await loadVisits();
         showToast(`Giải mã thành công! Đã nạp ${(res.visit_count || 0).toLocaleString("vi-VN")} lượt khám.`, "success");
@@ -2103,6 +2155,175 @@
     renderAllComboBars();
   }
 
+  async function loadSymptomKeywords() {
+    state.symptomKeywords = (await invokeBackend("list_symptom_keywords", {})) || [];
+    if (symptomControllers.create) symptomControllers.create.refreshKeywords();
+    if (symptomControllers.edit) symptomControllers.edit.refreshKeywords();
+    renderSymptomKeywordsTable();
+  }
+
+  function renderSymptomKeywordsTable() {
+    const tbody = document.getElementById("symptomKeywordsTbody");
+    if (!tbody) return;
+    const filterKind = (document.getElementById("kwFilterKind") || {}).value || "all";
+    const list = (state.symptomKeywords || []).filter((k) => filterKind === "all" || k.kind === filterKind);
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">Chưa có từ khóa nào.</td></tr>`;
+      return;
+    }
+    const kindLabels = { method: "Phương pháp", organ: "Cơ quan / Bệnh" };
+    tbody.innerHTML = list
+      .map(
+        (kw, idx) => `<tr>
+          <td class="col-stt">${idx + 1}</td>
+          <td>${escapeHtml(kindLabels[kw.kind] || kw.kind)}</td>
+          <td>
+            <span class="sym-chip sym-chip-${escapeHtml(kw.category || "organ")}" style="cursor:default;">${escapeHtml(kw.label)}</span>
+            ${kw.is_auto ? `<span class="kw-auto-badge" title="Hệ thống tự học khi xuất hiện ≥ 2 lượt khám">Tự học</span>` : ""}
+          </td>
+          <td class="col-act">
+            <button type="button" class="btn btn-secondary btn-sm btn-edit-kw" data-id="${kw.id}">Sửa</button>
+            <button type="button" class="btn btn-danger btn-sm btn-del-kw" data-id="${kw.id}">Xóa</button>
+          </td>
+        </tr>`
+      )
+      .join("");
+  }
+
+  function initSymptomKeywordManager() {
+    const kindSel = document.getElementById("kwKindSelect");
+    const catWrap = document.getElementById("kwCategoryWrap");
+    const catSel = document.getElementById("kwCategorySelect");
+    const labelIn = document.getElementById("kwLabelInput");
+    const sortIn = document.getElementById("kwSortInput");
+    const editIdIn = document.getElementById("kwEditId");
+    const heading = document.getElementById("kwFormHeading");
+    const filterKind = document.getElementById("kwFilterKind");
+    const tbody = document.getElementById("symptomKeywordsTbody");
+    const minedPanel = document.getElementById("minedKeywordsPanel");
+    const minedList = document.getElementById("minedKeywordsList");
+    if (!kindSel || !tbody) return;
+
+    function syncCatVis() {
+      if (catWrap) catWrap.style.opacity = kindSel.value === "method" ? "0.45" : "1";
+      if (catSel) catSel.disabled = kindSel.value === "method";
+    }
+    kindSel.addEventListener("change", syncCatVis);
+    syncCatVis();
+
+    function resetEditor() {
+      editIdIn.value = "0";
+      kindSel.value = "organ";
+      catSel.value = "organ";
+      labelIn.value = "";
+      sortIn.value = "100";
+      heading.textContent = "Thêm / Chỉnh sửa Từ khóa";
+      syncCatVis();
+    }
+
+    document.getElementById("btnResetSymptomKeyword").addEventListener("click", resetEditor);
+    filterKind.addEventListener("change", renderSymptomKeywordsTable);
+
+    document.getElementById("btnSaveSymptomKeyword").addEventListener("click", async () => {
+      const label = labelIn.value.trim();
+      if (!label) return showToast("Vui lòng nhập tên từ khóa!", "error");
+      try {
+        await invokeBackend("save_symptom_keyword", {
+          id: Number(editIdIn.value) || 0,
+          kind: kindSel.value,
+          label,
+          category: kindSel.value === "method" ? "method" : catSel.value,
+          sort_order: parseInt(sortIn.value, 10) || 100,
+        });
+        resetEditor();
+        await loadSymptomKeywords();
+        showToast("Đã lưu từ khóa thành công!", "success");
+      } catch (err) {
+        showToast("Lỗi lưu từ khóa: " + err.message, "error");
+      }
+    });
+
+    tbody.addEventListener("click", async (e) => {
+      const editBtn = e.target.closest(".btn-edit-kw");
+      if (editBtn) {
+        const kw = (state.symptomKeywords || []).find((x) => x.id === Number(editBtn.dataset.id));
+        if (!kw) return;
+        editIdIn.value = String(kw.id);
+        kindSel.value = kw.kind || "organ";
+        catSel.value = kw.category === "method" ? "organ" : (kw.category || "organ");
+        labelIn.value = kw.label || "";
+        sortIn.value = String(kw.sort_order || 100);
+        heading.textContent = `Đang sửa từ khóa: ${kw.label}`;
+        syncCatVis();
+        labelIn.focus();
+        return;
+      }
+      const delBtn = e.target.closest(".btn-del-kw");
+      if (delBtn) {
+        const id = Number(delBtn.dataset.id);
+        if (!confirm("Ẩn/xóa từ khóa này khỏi màn hình chọn nhanh? (Hệ thống sẽ không tự thêm lại từ khóa đã xóa)")) return;
+        try {
+          await invokeBackend("delete_symptom_keyword", { id });
+          await loadSymptomKeywords();
+          showToast("Đã xóa từ khóa!", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      }
+    });
+
+    document.getElementById("btnMineSymptomKeywords").addEventListener("click", async () => {
+      try {
+        const mined = (await invokeBackend("mine_symptom_keywords", { min_count: 2, limit: 50 })) || [];
+        minedPanel.classList.remove("hidden");
+        if (!mined.length) {
+          minedList.innerHTML = `<p class="muted">Chưa tìm thấy từ khóa bệnh lặp lại (≥ 2 lượt) trong sổ khám.</p>`;
+          return;
+        }
+        minedList.innerHTML = mined
+          .map(
+            (m, i) => `<div class="mini-row" style="align-items:center;">
+              <div>
+                <span class="sym-chip sym-chip-${escapeHtml(m.category || "organ")}" style="cursor:default;">${escapeHtml(m.label)}</span>
+                <span class="muted small-text" style="margin-left:6px;">(${m.count} lượt khám)</span>
+              </div>
+              <div>
+                ${
+                  m.in_keywords
+                    ? `<span class="badge-pill" style="font-size:11px;">Đã có sẵn</span>`
+                    : `<button type="button" class="btn btn-primary btn-sm btn-add-mined-kw" data-idx="${i}">+ Thêm ngay</button>`
+                }
+              </div>
+            </div>`
+          )
+          .join("");
+
+        minedList.querySelectorAll(".btn-add-mined-kw").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const item = mined[Number(btn.dataset.idx)];
+            if (!item) return;
+            try {
+              await invokeBackend("save_symptom_keyword", {
+                id: 0,
+                kind: "organ",
+                label: item.label,
+                category: item.category || "organ",
+                sort_order: 150,
+              });
+              await loadSymptomKeywords();
+              btn.outerHTML = `<span class="badge-pill" style="font-size:11px;">Đã thêm ✓</span>`;
+              showToast(`Đã thêm từ khóa "${item.label}" vào khung chọn nhanh!`, "success");
+            } catch (err) {
+              showToast(err.message, "error");
+            }
+          });
+        });
+      } catch (err) {
+        showToast("Lỗi quét từ khóa: " + err.message, "error");
+      }
+    });
+  }
+
   async function bootstrap() {
     initTabs();
     symptomControllers.create = createSymptomBuilderController(
@@ -2125,10 +2346,11 @@
     initReportTab();
     initSettingsTab();
     initComboManager();
+    initSymptomKeywordManager();
 
     try {
       const info = await invokeBackend("system_info", {});
-      await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSystemInfo()]);
+      await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSymptomKeywords(), loadSystemInfo()]);
       attachAddressAutocomplete(document.getElementById("address"), document.getElementById("addressDropdown"));
       attachAddressAutocomplete(document.getElementById("editAddress"), document.getElementById("editAddressDropdown"));
       resetDrugRows(document.getElementById("createDrugRows"));

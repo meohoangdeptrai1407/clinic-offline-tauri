@@ -10,15 +10,22 @@ Phần mềm quản lý phòng khám chạy **100% Offline** với **cửa sổ 
 - **Lưu trữ 2 lớp + Mã hóa AES-256-GCM**: SQLite (`clinic.db`) + tự động phân mảnh JSON theo tháng/năm (`data/json/YYYY/YYYY-MM.json`) + mở khóa/xuất gói mã hóa `data/clinic_data.enc` tương thích 100% với bản Go.
 
 ## Tải file chạy ngay (`.exe` / `.zip`)
-Vào mục **Releases** -> chọn bản mới nhất (`v1.5.0`):
-- Tải **`ClinicOffline-Tauri-v1.5.0-ReadyToUse.zip`** (có sẵn `.exe` + dữ liệu mã hóa AES-256 `data/clinic_data.enc`, giải nén và nhập mật khẩu phòng khám 1 lần đầu là dùng ngay).
+Vào mục **Releases** -> chọn bản mới nhất (`v1.6.0`):
+- Tải **`ClinicOffline-Tauri-v1.6.0-ReadyToUse.zip`** (có sẵn `.exe` + dữ liệu mã hóa AES-256 `data/clinic_data.enc`, giải nén và nhập mật khẩu phòng khám 1 lần đầu là dùng ngay).
 - Hoặc tải riêng **`ClinicOffline-Tauri.exe`** nếu muốn cập nhật file chạy và giữ nguyên database cũ (`data/clinic.db`).
 
-> Xem hướng dẫn sử dụng chi tiết tại [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md).
+> **Hướng dẫn tải từ GitHub & sử dụng từng bước có hình minh họa:** Xem trực tiếp tại [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md).
 
 ---
 
 ## Lịch sử thay đổi (Changelog)
+
+### `17/12/2026` — `v1.6.0` (Từ khóa bệnh Tự học + Quản lý chủ động ở Tab 4 & Hướng dẫn có hình trên GitHub)
+- **Kết hợp Tự học + Chủ động cho Từ khóa Phương pháp & Cơ quan (`symptom_keywords`, tự nâng cấp DB `user_version = 3`):**
+  - **Tự động học (Auto-learn):** Khi lưu lượt khám với một loại bệnh mới xuất hiện từ **2 lượt khám trở lên**, hệ thống tự động học và thêm nút mới vào khung chọn nhanh (hiển thị ngay, đánh dấu nhãn `Tự học` ở Tab 4).
+  - **Quản lý chủ động ở Tab 4 (`QUẢN LÝ TỪ KHÓA PHƯƠNG PHÁP & CƠ QUAN / LOẠI BỆNH`):** Thêm/sửa/xóa tay bất kỳ từ khóa nào (từ khóa đã xóa được đánh dấu `is_hidden = 1` nên **không bao giờ tự hiện lại**), kèm nút **`Quét từ khóa mới từ sổ khám`** liệt kê các bệnh lặp lại (≥ 2 lượt) để bấm `+ Thêm ngay` 1 chạm.
+  - Bổ sung phím tắt **`Sửa / Thêm từ khóa`** ngay trên khung Khám bệnh (Tab 1).
+- **Cập nhật [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md) trực quan có hình minh họa (`docs/images/`):** Xem hướng dẫn tải từ GitHub, giải nén, vượt Windows SmartScreen, mở khóa `.enc` và sử dụng ngay trực tiếp trên GitHub.
 
 ### `17/12/2026` — `v1.5.0` (Bộ từ khóa Phương pháp & Cơ quan/Bệnh 1 chạm cho cả BN mới & BN cũ)
 - **Bộ từ khóa Khám bệnh 2 tầng (luôn sẵn sàng cho cả BN mới & BN cũ, ở cả Form Nhập mới lẫn Hộp Sửa):**

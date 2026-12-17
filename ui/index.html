@@ -483,6 +483,87 @@
           <div id="minedCombosList"></div>
         </div>
       </div>
+
+      <!-- Quản lý Từ khóa Phương pháp & Cơ quan / Loại bệnh (Tự học + Chủ động) -->
+      <div class="card" id="symptomKeywordManagerCard">
+        <div class="card-header">
+          <h2>QUẢN LÝ TỪ KHÓA PHƯƠNG PHÁP &amp; CƠ QUAN / LOẠI BỆNH</h2>
+          <div class="form-actions" style="margin-top:0;">
+            <button type="button" id="btnMineSymptomKeywords" class="btn btn-secondary btn-sm">Quét từ khóa mới từ sổ khám</button>
+          </div>
+        </div>
+        <p class="muted small-text" style="margin-top:-6px; margin-bottom:12px;">
+          <strong>Kết hợp tự động + chủ động:</strong> Khi bạn nhập một loại bệnh mới xuất hiện từ <strong>2 lượt khám trở lên</strong>, hệ thống <strong>tự động học</strong> và thêm nút mới vào màn hình khám (không cần bấm gì). Bạn cũng có thể thêm, sửa hoặc xóa tay bất kỳ từ khóa nào bên dưới (từ khóa đã xóa sẽ không tự hiện lại).
+        </p>
+        <div class="two-col-grid">
+          <div>
+            <h3 class="sub-heading" id="kwFormHeading">Thêm / Chỉnh sửa Từ khóa</h3>
+            <input type="hidden" id="kwEditId" value="0" />
+            <div class="form-grid" style="grid-template-columns: 1fr 1fr; margin-bottom: 10px;">
+              <div class="form-group">
+                <label for="kwKindSelect">Loại từ khóa</label>
+                <select id="kwKindSelect">
+                  <option value="organ">Cơ quan / Loại bệnh</option>
+                  <option value="method">Phương pháp khám</option>
+                </select>
+              </div>
+              <div class="form-group" id="kwCategoryWrap">
+                <label for="kwCategorySelect">Nhóm màu hiển thị</label>
+                <select id="kwCategorySelect">
+                  <option value="organ">U / Bộ phận (xanh ngọc)</option>
+                  <option value="k">Nhóm K / Ung thư (đỏ)</option>
+                  <option value="neck">Tuyến giáp / Cổ / Hạch (tím)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-grid" style="grid-template-columns: 1fr 100px; margin-bottom: 10px;">
+              <div class="form-group">
+                <label for="kwLabelInput">Tên từ khóa</label>
+                <input type="text" id="kwLabelInput" placeholder="VD: u tuyến lệ, K thực quản, chọc hút..." />
+              </div>
+              <div class="form-group">
+                <label for="kwSortInput">Thứ tự</label>
+                <input type="number" id="kwSortInput" value="100" min="1" max="999" />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="button" id="btnSaveSymptomKeyword" class="btn btn-primary">Lưu từ khóa</button>
+              <button type="button" id="btnResetSymptomKeyword" class="btn btn-outline">Hủy / Tạo mới</button>
+            </div>
+          </div>
+
+          <div>
+            <div class="label-row" style="margin-bottom:6px;">
+              <h3 class="sub-heading" style="margin:0;">Từ khóa đang hiển thị ở màn hình Nhập &amp; Sửa</h3>
+              <select id="kwFilterKind" style="width:auto; padding:4px 8px; font-size:12px;">
+                <option value="all">Tất cả</option>
+                <option value="organ">Chỉ Cơ quan / Bệnh</option>
+                <option value="method">Chỉ Phương pháp</option>
+              </select>
+            </div>
+            <div class="table-wrap compact-table tall-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-stt">#</th>
+                    <th>Loại</th>
+                    <th>Từ khóa</th>
+                    <th class="col-act">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="symptomKeywordsTbody">
+                  <tr><td colspan="4" class="empty-cell">Đang tải danh sách từ khóa...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="minedKeywordsPanel" class="result-panel hidden" style="margin-top:14px;">
+          <h3 class="sub-heading">Từ khóa Cơ quan / Bệnh lặp lại trong sổ khám thực tế (≥ 2 lượt)</h3>
+          <div id="minedKeywordsList"></div>
+        </div>
+      </div>
     </section>
   </main>
 

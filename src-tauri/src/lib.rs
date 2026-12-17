@@ -4,8 +4,9 @@ pub mod seed;
 
 use db::{
     BackupResult, BatchImportResult, ComboItem, DrugBalance, DrugCombo, DrugTotal,
-    EncryptedBundleResult, ImportCSVResult, Location, Medicine, MinedCombo, Patient, RecentImport,
-    Store, SyncJsonResult, SystemInfo, VisitInput, VisitsPage,
+    EncryptedBundleResult, ImportCSVResult, Location, Medicine, MinedCombo, MinedSymptomKeyword,
+    Patient, RecentImport, Store, SymptomKeyword, SyncJsonResult, SystemInfo, VisitInput,
+    VisitsPage,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -68,6 +69,60 @@ fn mine_top_combos(state: State<AppState>, limit: Option<usize>) -> Result<Vec<M
         .lock()
         .map_err(|e| e.to_string())?
         .mine_top_combos(limit.unwrap_or(20))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_symptom_keywords(state: State<AppState>) -> Result<Vec<SymptomKeyword>, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .list_symptom_keywords()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_symptom_keyword(
+    state: State<AppState>,
+    id: Option<i64>,
+    kind: String,
+    label: String,
+    category: Option<String>,
+    sort_order: Option<i64>,
+) -> Result<i64, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .save_symptom_keyword(
+            id.unwrap_or(0),
+            &kind,
+            &label,
+            category.as_deref().unwrap_or("organ"),
+            sort_order.unwrap_or(100),
+        )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_symptom_keyword(state: State<AppState>, id: i64) -> Result<bool, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .delete_symptom_keyword(id)?;
+    Ok(true)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn mine_symptom_keywords(
+    state: State<AppState>,
+    min_count: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Vec<MinedSymptomKeyword>, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .mine_symptom_keywords(min_count.unwrap_or(2), limit.unwrap_or(40))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -391,6 +446,10 @@ pub fn run() {
             save_drug_combo,
             delete_drug_combo,
             mine_top_combos,
+            list_symptom_keywords,
+            save_symptom_keyword,
+            delete_symptom_keyword,
+            mine_symptom_keywords,
             search_patients,
             create_visit,
             update_visit,
