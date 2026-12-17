@@ -3,9 +3,9 @@ pub mod db;
 pub mod seed;
 
 use db::{
-    BackupResult, BatchImportResult, DrugBalance, DrugTotal, EncryptedBundleResult, ImportCSVResult,
-    Location, Medicine, Patient, RecentImport, Store, SyncJsonResult, SystemInfo, VisitInput,
-    VisitsPage,
+    BackupResult, BatchImportResult, ComboItem, DrugBalance, DrugCombo, DrugTotal,
+    EncryptedBundleResult, ImportCSVResult, Location, Medicine, MinedCombo, Patient, RecentImport,
+    Store, SyncJsonResult, SystemInfo, VisitInput, VisitsPage,
 };
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -32,6 +32,42 @@ fn add_medicine(state: State<AppState>, name: String) -> Result<i64, String> {
 fn rename_medicine(state: State<AppState>, id: i64, name: String) -> Result<bool, String> {
     state.0.lock().map_err(|e| e.to_string())?.rename_medicine(id, &name)?;
     Ok(true)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn list_drug_combos(state: State<AppState>) -> Result<Vec<DrugCombo>, String> {
+    state.0.lock().map_err(|e| e.to_string())?.list_drug_combos()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_drug_combo(
+    state: State<AppState>,
+    id: Option<i64>,
+    name: String,
+    items: Vec<ComboItem>,
+    sort_order: Option<i64>,
+) -> Result<i64, String> {
+    state.0.lock().map_err(|e| e.to_string())?.save_drug_combo(
+        id.unwrap_or(0),
+        &name,
+        &items,
+        sort_order.unwrap_or(50),
+    )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_drug_combo(state: State<AppState>, id: i64) -> Result<bool, String> {
+    state.0.lock().map_err(|e| e.to_string())?.delete_drug_combo(id)?;
+    Ok(true)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn mine_top_combos(state: State<AppState>, limit: Option<usize>) -> Result<Vec<MinedCombo>, String> {
+    state
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .mine_top_combos(limit.unwrap_or(20))
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -351,6 +387,10 @@ pub fn run() {
             list_medicines,
             add_medicine,
             rename_medicine,
+            list_drug_combos,
+            save_drug_combo,
+            delete_drug_combo,
+            mine_top_combos,
             search_patients,
             create_visit,
             update_visit,

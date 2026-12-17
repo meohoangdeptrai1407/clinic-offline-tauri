@@ -157,3 +157,87 @@ pub const DEFAULT_MEDICINES: &[&str] = &[
     "Berocca (viên sủi)",
     "UpSac (viên sủi)",
 ];
+
+pub struct SeedCombo {
+    pub name: &'static str,
+    pub sort_order: i64,
+    pub items: &'static [(&'static str, i64)],
+}
+
+// Top 13 real-world combos mined from 3,546 clinic visits (covering ~84% of all prescriptions)
+pub const DEFAULT_DRUG_COMBOS: &[SeedCombo] = &[
+    SeedCombo {
+        name: "Cefa 15 + Melo 10 + Pred 10",
+        sort_order: 1,
+        items: &[
+            ("Cefalexin (viên)", 15),
+            ("Meloxicam (viên)", 10),
+            ("Prednisolon (viên)", 10),
+        ],
+    },
+    SeedCombo {
+        name: "Levo 50 (30) + Methi (30)",
+        sort_order: 2,
+        items: &[("Levothyro 50 mg (viên)", 30), ("Methionin (viên)", 30)],
+    },
+    SeedCombo {
+        name: "Levo 100 (60) + Methi (60)",
+        sort_order: 3,
+        items: &[("Levothyro 100 mg (viên)", 60), ("Methionin (viên)", 60)],
+    },
+    SeedCombo {
+        name: "Levo 100 (90) + Methi (90)",
+        sort_order: 4,
+        items: &[("Levothyro 100 mg (viên)", 90), ("Methionin (viên)", 90)],
+    },
+    SeedCombo {
+        name: "Nolvadex 10 (30) + Methi (30)",
+        sort_order: 5,
+        items: &[("Nolvadex 10 mg (viên)", 30), ("Methionin (viên)", 30)],
+    },
+    SeedCombo {
+        name: "Levo 100 (30) + Methi (30)",
+        sort_order: 6,
+        items: &[("Levothyro 100 mg (viên)", 30), ("Methionin (viên)", 30)],
+    },
+    SeedCombo {
+        name: "Levo 50 (60) + Methi (60)",
+        sort_order: 7,
+        items: &[("Levothyro 50 mg (viên)", 60), ("Methionin (viên)", 60)],
+    },
+    SeedCombo {
+        name: "Nolvadex 20 (90) + Methi (90)",
+        sort_order: 8,
+        items: &[("Nolvadex 20 mg (viên)", 90), ("Methionin (viên)", 90)],
+    },
+    SeedCombo {
+        name: "Nolvadex 20 (30) + Methi (30)",
+        sort_order: 9,
+        items: &[("Nolvadex 20 mg (viên)", 30), ("Methionin (viên)", 30)],
+    },
+    SeedCombo {
+        name: "Thyrozol 10 (60) + Methi (30)",
+        sort_order: 10,
+        items: &[("Thyrozol 10 mg (viên)", 60), ("Methionin (viên)", 30)],
+    },
+    SeedCombo {
+        name: "Cefa 15 + Melo 10 + Pred 10 + Effralgan 6",
+        sort_order: 11,
+        items: &[
+            ("Cefalexin (viên)", 15),
+            ("Meloxicam (viên)", 10),
+            ("Prednisolon (viên)", 10),
+            ("Effralgan (viên sủi)", 6),
+        ],
+    },
+    SeedCombo {
+        name: "Melo 10 + Pred 10",
+        sort_order: 12,
+        items: &[("Meloxicam (viên)", 10), ("Prednisolon (viên)", 10)],
+    },
+    SeedCombo {
+        name: "Men 1 + Tảo 1",
+        sort_order: 13,
+        items: &[("Men", 1), ("Tảo", 1)],
+    },
+];

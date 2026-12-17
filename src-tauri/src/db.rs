@@ -1,8 +1,9 @@
-use crate::seed::{DEFAULT_LOCATIONS, DEFAULT_MEDICINES};
+use crate::seed::{DEFAULT_DRUG_COMBOS, DEFAULT_LOCATIONS, DEFAULT_MEDICINES};
 use chrono::Local;
 use regex::Regex;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -31,6 +32,33 @@ pub struct Patient {
     pub phone: String,
     pub birth_year: i64,
     pub address: String,
+    pub visit_count: i64,
+    pub last_visit_date: String,
+    pub last_symptoms: String,
+    pub last_drugs_text: String,
+    pub last_protocol: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ComboItem {
+    pub medicine_name: String,
+    pub quantity: i64,
+}
+
+#[derive(Serialize)]
+pub struct DrugCombo {
+    pub id: i64,
+    pub name: String,
+    pub items: Vec<ComboItem>,
+    pub sort_order: i64,
+}
+
+#[derive(Serialize)]
+pub struct MinedCombo {
+    pub label: String,
+    pub items: Vec<ComboItem>,
+    pub count: usize,
+    pub percentage: f64,
 }
 
 #[derive(Deserialize)]
@@ -328,13 +356,60 @@ impl Store {
     }
 
     fn migrate_and_seed(&mut self) -> Result<(), String> {
-        let version: i64 = self
+        let mut version: i64 = self
             .conn
             .query_row("PRAGMA user_version;", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
-        if version >= 1 {
-            return Ok(());
+        if version < 1 {
+            self.migrate_v1()?;
+            version = 1;
         }
+        if version < 2 {
+            self.migrate_v2()?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v2(&mut self) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS drug_combos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                items_json TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 100
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let existing: i64 = tx
+            .query_row("SELECT COUNT(*) FROM drug_combos", [], |r| r.get(0))
+            .unwrap_or(0);
+        if existing == 0 {
+            let mut stmt = tx
+                .prepare("INSERT OR IGNORE INTO drug_combos(name, items_json, sort_order) VALUES (?1, ?2, ?3)")
+                .map_err(|e| e.to_string())?;
+            for c in DEFAULT_DRUG_COMBOS {
+                let items: Vec<ComboItem> = c
+                    .items
+                    .iter()
+                    .map(|(n, q)| ComboItem {
+                        medicine_name: (*n).to_string(),
+                        quantity: *q,
+                    })
+                    .collect();
+                let json_str = serde_json::to_string(&items).map_err(|e| e.to_string())?;
+                stmt.execute(params![c.name, json_str, c.sort_order])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.execute_batch("PRAGMA user_version = 2;")
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn migrate_v1(&mut self) -> Result<(), String> {
 
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         tx.execute_batch(
@@ -620,10 +695,20 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, full_name, phone, birth_year, address
-                 FROM patients
-                 WHERE full_name_norm LIKE ?1 OR phone LIKE ?2
-                 ORDER BY id DESC
+                "SELECT
+                    p.id,
+                    p.full_name,
+                    p.phone,
+                    p.birth_year,
+                    p.address,
+                    (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visit_count,
+                    COALESCE((SELECT v.visit_date FROM visits v WHERE v.patient_id = p.id ORDER BY v.visit_date DESC, v.id DESC LIMIT 1), '') AS last_date,
+                    COALESCE((SELECT v.symptoms FROM visits v WHERE v.patient_id = p.id ORDER BY v.visit_date DESC, v.id DESC LIMIT 1), '') AS last_sym,
+                    COALESCE((SELECT v.drugs_text FROM visits v WHERE v.patient_id = p.id ORDER BY v.visit_date DESC, v.id DESC LIMIT 1), '') AS last_drugs,
+                    COALESCE((SELECT v.protocol FROM visits v WHERE v.patient_id = p.id ORDER BY v.visit_date DESC, v.id DESC LIMIT 1), '') AS last_proto
+                 FROM patients p
+                 WHERE p.full_name_norm LIKE ?1 OR p.phone LIKE ?2
+                 ORDER BY last_date DESC, p.id DESC
                  LIMIT 20",
             )
             .map_err(|e| e.to_string())?;
@@ -635,10 +720,154 @@ impl Store {
                     phone: row.get(2)?,
                     birth_year: row.get(3)?,
                     address: row.get(4)?,
+                    visit_count: row.get(5)?,
+                    last_visit_date: row.get(6)?,
+                    last_symptoms: row.get(7)?,
+                    last_drugs_text: row.get(8)?,
+                    last_protocol: row.get(9)?,
                 })
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_drug_combos(&self) -> Result<Vec<DrugCombo>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, items_json, sort_order FROM drug_combos ORDER BY sort_order ASC, id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let raw: String = row.get(2)?;
+                let items: Vec<ComboItem> = serde_json::from_str(&raw).unwrap_or_default();
+                Ok(DrugCombo {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    items,
+                    sort_order: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn save_drug_combo(
+        &self,
+        id: i64,
+        name: &str,
+        items: &[ComboItem],
+        sort_order: i64,
+    ) -> Result<i64, String> {
+        let cleaned = clean_spaces(name);
+        if cleaned.is_empty() {
+            return Err("Tên combo không được để trống".into());
+        }
+        let valid: Vec<ComboItem> = items
+            .iter()
+            .filter_map(|it| {
+                let mn = clean_spaces(&it.medicine_name);
+                if !mn.is_empty() && it.quantity > 0 {
+                    Some(ComboItem {
+                        medicine_name: mn,
+                        quantity: it.quantity,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if valid.is_empty() {
+            return Err("Combo phải có ít nhất 1 loại thuốc với số lượng > 0".into());
+        }
+        let order = if sort_order > 0 { sort_order } else { 50 };
+        let json_str = serde_json::to_string(&valid).map_err(|e| e.to_string())?;
+        if id > 0 {
+            self.conn
+                .execute(
+                    "UPDATE drug_combos SET name = ?1, items_json = ?2, sort_order = ?3 WHERE id = ?4",
+                    params![cleaned, json_str, order, id],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(id)
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO drug_combos(name, items_json, sort_order) VALUES (?1, ?2, ?3)",
+                    params![cleaned, json_str, order],
+                )
+                .map_err(|_| format!("Combo '{}' đã tồn tại hoặc lỗi dữ liệu", cleaned))?;
+            Ok(self.conn.last_insert_rowid())
+        }
+    }
+
+    pub fn delete_drug_combo(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM drug_combos WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn mine_top_combos(&self, limit: usize) -> Result<Vec<MinedCombo>, String> {
+        let lim = if limit == 0 || limit > 40 { 20 } else { limit };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT p.visit_id, m.name, p.quantity
+                 FROM prescription_items p
+                 JOIN medicines m ON m.id = p.medicine_id
+                 ORDER BY p.visit_id ASC, m.name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut visit_agg: HashMap<i64, BTreeMap<String, i64>> = HashMap::new();
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            let (vid, mname, qty) = r.map_err(|e| e.to_string())?;
+            let entry = visit_agg.entry(vid).or_default();
+            *entry.entry(mname).or_insert(0) += qty;
+        }
+
+        let total_visits = visit_agg.len();
+        if total_visits == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut counts: HashMap<String, (Vec<ComboItem>, usize)> = HashMap::new();
+        for (_, m_map) in visit_agg {
+            let mut items = Vec::with_capacity(m_map.len());
+            let mut parts = Vec::with_capacity(m_map.len());
+            for (n, q) in m_map {
+                parts.push(format!("{} x {}", n, q));
+                items.push(ComboItem {
+                    medicine_name: n,
+                    quantity: q,
+                });
+            }
+            let key = parts.join(" + ");
+            let e = counts.entry(key).or_insert((items, 0));
+            e.1 += 1;
+        }
+
+        let mut list: Vec<MinedCombo> = counts
+            .into_iter()
+            .filter(|(_, (_, cnt))| *cnt >= 2)
+            .map(|(label, (items, count))| {
+                let pct = ((count as f64) * 1000.0 / (total_visits as f64)).round() / 10.0;
+                MinedCombo {
+                    label,
+                    items,
+                    count,
+                    percentage: pct,
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.label.cmp(&b.label)));
+        list.truncate(lim);
+        Ok(list)
     }
 
     fn create_visit_tx(tx: &Transaction, input: &VisitInput) -> Result<i64, String> {

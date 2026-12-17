@@ -73,12 +73,25 @@
             </div>
 
             <div class="form-group col-span-2">
-              <label for="examine">Khám bệnh</label>
+              <label for="examine">Khám bệnh <span class="sub-label">(BN cũ tự gợi ý TK theo lần gần nhất)</span></label>
               <textarea id="examine" name="examine" rows="4" placeholder="Mô tả triệu chứng">Không</textarea>
+              <div id="tkQuickStrip" class="tk-quick-strip hidden">
+                <div class="tk-strip-head" id="tkStripInfo"></div>
+                <div class="tk-chips" id="tkChipsWrap"></div>
+              </div>
             </div>
 
             <div class="form-group col-span-2">
-              <label>Thuốc <span class="sub-label">(Chọn tên thuốc + nhập số lượng, bấm "+ Thêm thuốc" để thêm dòng)</span></label>
+              <div class="label-row">
+                <label>Thuốc <span class="sub-label">(Bấm 1 chạm chọn Combo hoặc chọn từng thuốc bên dưới)</span></label>
+                <div class="combo-head-tools">
+                  <label class="inline-check" title="Bật để cộng thêm combo vào các thuốc đang có thay vì thay thế">
+                    <input type="checkbox" id="chkAppendCombo" /> Cộng thêm
+                  </label>
+                  <button type="button" id="btnManageCombosShortcut" class="btn-link">Sửa / Thêm combo</button>
+                </div>
+              </div>
+              <div class="combo-bar" id="createComboBar"></div>
               <div class="drug-builder" id="createDrugBuilder">
                 <div class="drug-rows-head">
                   <span>Tên thuốc</span>
@@ -404,6 +417,71 @@
           </div>
         </div>
       </div>
+
+      <!-- Quản lý Combo thuốc hay dùng -->
+      <div class="card" id="comboManagerCard">
+        <div class="card-header">
+          <h2>QUẢN LÝ COMBO THUỐC HAY DÙNG</h2>
+          <div class="form-actions" style="margin-top:0;">
+            <button type="button" id="btnMineCombos" class="btn btn-secondary btn-sm">Thống kê combo từ dữ liệu khám thực tế</button>
+          </div>
+        </div>
+        <div class="two-col-grid">
+          <div>
+            <h3 class="sub-heading" id="comboFormHeading">Thêm / Chỉnh sửa Combo thuốc</h3>
+            <input type="hidden" id="comboEditId" value="0" />
+            <div class="form-grid" style="grid-template-columns: 1fr 110px; margin-bottom: 10px;">
+              <div class="form-group">
+                <label for="comboNameInput">Tên hiển thị Combo</label>
+                <input type="text" id="comboNameInput" placeholder="VD: Cefa 15 + Melo 10 + Pred 10" />
+              </div>
+              <div class="form-group">
+                <label for="comboSortInput">Thứ tự</label>
+                <input type="number" id="comboSortInput" value="20" min="1" max="999" />
+              </div>
+            </div>
+            <div class="drug-builder">
+              <div class="drug-rows-head">
+                <span>Tên thuốc trong combo</span>
+                <span>Số lượng</span>
+                <span></span>
+              </div>
+              <div class="drug-rows-list" id="comboEditorRows"></div>
+              <div class="drug-builder-footer">
+                <button type="button" id="btnAddComboEditorRow" class="btn btn-outline btn-sm">+ Thêm thuốc vào combo</button>
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="button" id="btnSaveCombo" class="btn btn-primary">Lưu Combo</button>
+              <button type="button" id="btnResetComboEditor" class="btn btn-outline">Hủy / Tạo mới</button>
+            </div>
+          </div>
+
+          <div>
+            <h3 class="sub-heading">Danh sách Combo đang hiển thị ở màn hình Nhập &amp; Sửa</h3>
+            <div class="table-wrap compact-table tall-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th class="col-stt">#</th>
+                    <th>Tên Combo</th>
+                    <th>Thuốc &amp; SL</th>
+                    <th class="col-act">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="combosTbody">
+                  <tr><td colspan="4" class="empty-cell">Đang tải danh sách combo...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="minedCombosPanel" class="result-panel hidden" style="margin-top:14px;">
+          <h3 class="sub-heading">Top Combo kê đơn nhiều nhất trong Database thực tế</h3>
+          <div id="minedCombosList"></div>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -454,7 +532,8 @@
             <textarea id="editExamine" rows="4"></textarea>
           </div>
           <div class="form-group col-span-2">
-            <label>Thuốc <span class="sub-label">(Chọn tên thuốc + số lượng)</span></label>
+            <label>Thuốc <span class="sub-label">(Chọn Combo nhanh hoặc chọn từng thuốc + số lượng)</span></label>
+            <div class="combo-bar" id="editComboBar"></div>
             <div class="drug-builder" id="editDrugBuilder">
               <div class="drug-rows-head">
                 <span>Tên thuốc</span>

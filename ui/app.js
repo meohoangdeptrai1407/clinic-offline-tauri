@@ -112,30 +112,34 @@
   const state = {
     locations: [], // { id, name, name_norm, category }
     medicines: [], // { id, name, name_norm, is_active }
+    combos: [],    // { id, name, items: [{ medicine_name, quantity }], sort_order }
     page: 1,
     pageSize: 50,
     totalVisits: 0,
     visits: [],
     lastReportRows: [],
     isSubmitting: false,
+    examineAutoFilled: false,
   };
 
   // -------------------- Tab Navigation --------------------
-  function initTabs() {
+  function switchToTab(targetId) {
     const buttons = document.querySelectorAll(".tab-btn");
     const panels = document.querySelectorAll(".tab-panel");
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = btn.getAttribute("data-tab");
-        buttons.forEach((b) => b.classList.toggle("active", b === btn));
-        panels.forEach((p) => p.classList.toggle("active", p.id === target));
-        if (target === "tab-drugs") loadRecentImports();
-        if (target === "tab-reports") loadMonthlyOrYearlyReport();
-        if (target === "tab-settings") {
-          loadSystemInfo();
-          renderMedicinesTable();
-        }
-      });
+    buttons.forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === targetId));
+    panels.forEach((p) => p.classList.toggle("active", p.id === targetId));
+    if (targetId === "tab-drugs") loadRecentImports();
+    if (targetId === "tab-reports") loadMonthlyOrYearlyReport();
+    if (targetId === "tab-settings") {
+      loadSystemInfo();
+      renderMedicinesTable();
+      renderCombosTable();
+    }
+  }
+
+  function initTabs() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchToTab(btn.getAttribute("data-tab")));
     });
   }
 
@@ -392,13 +396,16 @@
           return;
         }
         dropdown.innerHTML = currentMatches
-          .map(
-            (p, idx) =>
-              `<div class="dropdown-item" data-idx="${idx}">
+          .map((p, idx) => {
+            const vc = p.visit_count || 0;
+            const lastInfo = vc > 0
+              ? ` • Đã khám ${vc} lần (${formatDisplayDate(p.last_visit_date)}): ${escapeHtml((p.last_symptoms || "").slice(0, 48))}`
+              : "";
+            return `<div class="dropdown-item" data-idx="${idx}">
                 <strong>${escapeHtml(p.full_name)}</strong> — ${escapeHtml(p.phone)}
-                <small>Năm sinh: ${escapeHtml(p.birth_year || "")} • Địa chỉ: ${escapeHtml(p.address || "Không")}</small>
-              </div>`
-          )
+                <small>Năm sinh: ${escapeHtml(p.birth_year || "")} • Địa chỉ: ${escapeHtml(p.address || "Không")}${lastInfo}</small>
+              </div>`;
+          })
           .join("");
         dropdown.classList.remove("hidden");
       } catch (err) {
@@ -423,12 +430,321 @@
       yobEl.value = p.birth_year || 2000;
       addrEl.value = p.address || "Không";
       dropdown.classList.add("hidden");
-      showToast("Đã điền thông tin bệnh nhân cũ: " + p.full_name, "success");
+      if (nameId === "full_name") {
+        applyReturningPatientTkSuggestions(p);
+      } else {
+        showToast("Đã điền thông tin bệnh nhân cũ: " + p.full_name, "success");
+      }
     });
 
     document.addEventListener("click", (e) => {
       if (e.target !== nameEl && e.target !== btnSearch && !dropdown.contains(e.target)) {
         dropdown.classList.add("hidden");
+      }
+    });
+  }
+
+  // -------------------- Smart Returning Patient (TK) Auto-Suggestion --------------------
+  function detectBodyPart(symNorm) {
+    const parts = [
+      ["nach", "nách"], ["lung", "lưng"], ["co", "cổ"], ["chan", "chân"],
+      ["tay", "tay"], ["mong", "mông"], ["vu", "vú"], ["dau", "đầu"],
+      ["mat", "mặt"], ["bung", "bụng"], ["vai", "vai"], ["nguc", "ngực"]
+    ];
+    for (const [k, label] of parts) {
+      if (new RegExp("(^|\\s|\\()" + k + "($|\\s|\\)|,)").test(symNorm)) return label;
+    }
+    return "";
+  }
+
+  function buildPrimaryTkSymptom(lastSym) {
+    const raw = cleanSpaces(lastSym);
+    const norm = normalizeVi(raw);
+    if (!raw || norm === "khong" || norm === "k") {
+      return { primary: "TK", thayBang: "TK thay băng" };
+    }
+    const bodyPart = detectBodyPart(norm);
+    const thayBang = bodyPart ? `TK thay băng ${bodyPart}` : "TK thay băng";
+
+    // If previous visit involved surgery/mổ/tiểu phẫu/rạch -> prioritize TK thay băng!
+    if (/\b(mo|tieu phau|rach|cat chi)\b/.test(norm) && !/\bda mo\b/.test(norm)) {
+      return { primary: thayBang, thayBang };
+    }
+    // If previous visit already started with TK / Tái khám -> keep same TK symptom cleanly
+    if (/^(tk|tai kham)\b/i.test(norm)) {
+      const cleaned = raw.replace(/^(tk|t\.?k\.?|tái khám|tkhám)\s*[-:]?\s*/i, "").trim();
+      return { primary: cleaned ? `TK ${cleaned}` : "TK", thayBang };
+    }
+    // If previous visit started with Khám / Tkhám -> convert Khám ... to TK ...
+    if (/^(kham|tkham)\b/i.test(norm)) {
+      const cleaned = raw.replace(/^(t?khám)\s*[-:]?\s*/i, "").trim();
+      return { primary: cleaned ? `TK ${cleaned}` : "TK", thayBang };
+    }
+    return { primary: `TK ${raw}`, thayBang };
+  }
+
+  function applyReturningPatientTkSuggestions(p) {
+    const examEl = document.getElementById("examine");
+    const stripEl = document.getElementById("tkQuickStrip");
+    const infoEl = document.getElementById("tkStripInfo");
+    const chipsEl = document.getElementById("tkChipsWrap");
+    if (!examEl || !stripEl) return;
+
+    const lastSym = cleanSpaces(p.last_symptoms || "");
+    const lastDrugs = (p.last_drugs_text || "").trim();
+    const { primary, thayBang } = buildPrimaryTkSymptom(lastSym);
+
+    // Auto-fill #examine with #1 prioritized TK suggestion (only if field is default/empty/previously auto-filled)
+    const curVal = examEl.value.trim();
+    if (!curVal || curVal === "Không" || state.examineAutoFilled) {
+      examEl.value = primary;
+      state.examineAutoFilled = true;
+    }
+
+    const vc = p.visit_count || 1;
+    const lastDateStr = p.last_visit_date ? formatDisplayDate(p.last_visit_date) : "";
+    infoEl.textContent = `Bệnh nhân cũ (đã khám ${vc} lần${lastDateStr ? ", gần nhất " + lastDateStr : ""}) • Triệu chứng gần nhất: "${lastSym || "Không"}" — Ưu tiên TK:`;
+
+    const chipDefs = [];
+    const seen = new Set();
+    const addChip = (label, value, isPrimary = false) => {
+      const k = normalizeVi(value);
+      if (seen.has(k)) return;
+      seen.add(k);
+      chipDefs.push({ label, value, isPrimary });
+    };
+
+    addChip(primary + " (Ưu tiên)", primary, true);
+    addChip(thayBang, thayBang, false);
+    if (thayBang !== "TK thay băng") addChip("TK thay băng", "TK thay băng", false);
+    addChip("TK lấy thuốc", "TK lấy thuốc", false);
+    addChip("TK lấy KQ FNA", "TK lấy KQ FNA", false);
+    addChip("TK lấy KQ GPB", "TK lấy KQ GPB", false);
+
+    let html = chipDefs
+      .map(
+        (c) =>
+          `<button type="button" class="tk-chip ${c.isPrimary ? "tk-chip-primary" : ""}" data-sym="${escapeHtml(c.value)}">${escapeHtml(c.label)}</button>`
+      )
+      .join("");
+
+    if (lastDrugs && normalizeVi(lastDrugs) !== "khong") {
+      html += `<button type="button" class="tk-chip tk-chip-drug" id="btnReuseLastDrugs" title="${escapeHtml(lastDrugs)}">Dùng lại đơn thuốc lần trước</button>`;
+    }
+
+    chipsEl.innerHTML = html;
+    stripEl.classList.remove("hidden");
+
+    chipsEl.querySelectorAll(".tk-chip[data-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        examEl.value = btn.getAttribute("data-sym");
+        state.examineAutoFilled = true;
+        examEl.focus();
+      });
+    });
+
+    const reuseBtn = document.getElementById("btnReuseLastDrugs");
+    if (reuseBtn) {
+      reuseBtn.addEventListener("click", () => {
+        setDrugRowsFromText(document.getElementById("createDrugRows"), lastDrugs, null, null);
+        showToast("Đã nạp lại đơn thuốc từ lần khám gần nhất!", "success");
+      });
+    }
+
+    showToast(`BN cũ (${vc} lần) — đã tự gợi ý "${primary}"`, "success");
+  }
+
+  // -------------------- Drug Combos (1-Click Pills & Combo Manager) --------------------
+  function applyComboToRows(containerEl, items, appendMode) {
+    if (!items || !items.length) return;
+    if (!appendMode) {
+      containerEl.innerHTML = "";
+    } else {
+      // Remove any trailing blank rows before appending
+      containerEl.querySelectorAll(".drug-row").forEach((row) => {
+        const sel = row.querySelector(".drug-row-select");
+        if (sel && !sel.value) row.remove();
+      });
+    }
+    items.forEach((it) => {
+      addDrugRow(containerEl, it.medicine_name, it.quantity);
+    });
+  }
+
+  function renderComboBarInto(barEl, targetRowsEl, getAppendMode) {
+    if (!barEl) return;
+    if (!state.combos.length) {
+      barEl.innerHTML = `<span class="muted small-text">Chưa có combo nào (vào Tab 4 để tạo combo thuốc hay dùng)</span>`;
+      return;
+    }
+    barEl.innerHTML = state.combos
+      .map((c) => {
+        const tip = (c.items || []).map((it) => `${it.medicine_name} x ${it.quantity}`).join(" + ");
+        return `<button type="button" class="combo-pill" data-combo-id="${c.id}" title="${escapeHtml(tip)}">${escapeHtml(c.name)}</button>`;
+      })
+      .join("");
+
+    barEl.querySelectorAll(".combo-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = Number(btn.dataset.comboId);
+        const combo = state.combos.find((x) => x.id === cid);
+        if (!combo) return;
+        const append = typeof getAppendMode === "function" ? getAppendMode() : false;
+        applyComboToRows(targetRowsEl, combo.items, append);
+        showToast(`Đã áp dụng combo: ${combo.name}`, "success");
+      });
+    });
+  }
+
+  function renderAllComboBars() {
+    renderComboBarInto(
+      document.getElementById("createComboBar"),
+      document.getElementById("createDrugRows"),
+      () => Boolean(document.getElementById("chkAppendCombo") && document.getElementById("chkAppendCombo").checked)
+    );
+    renderComboBarInto(
+      document.getElementById("editComboBar"),
+      document.getElementById("editDrugRows"),
+      () => false
+    );
+  }
+
+  function renderCombosTable() {
+    const tbody = document.getElementById("combosTbody");
+    if (!tbody) return;
+    if (!state.combos.length) {
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">Chưa có combo thuốc nào</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = state.combos
+      .map((c, idx) => {
+        const detail = (c.items || []).map((it) => `${it.medicine_name} x ${it.quantity}`).join("\n");
+        return `<tr>
+          <td class="col-stt">${c.sort_order || idx + 1}</td>
+          <td><strong>${escapeHtml(c.name)}</strong></td>
+          <td class="pre-wrap small-text">${escapeHtml(detail)}</td>
+          <td class="col-act">
+            <div class="row-actions">
+              <button type="button" class="btn btn-secondary btn-sm btn-edit-combo" data-id="${c.id}">Sửa</button>
+              <button type="button" class="btn btn-danger btn-sm btn-del-combo" data-id="${c.id}">Xóa</button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function initComboManager() {
+    const editorRows = document.getElementById("comboEditorRows");
+    if (!editorRows) return;
+
+    const resetComboForm = () => {
+      document.getElementById("comboEditId").value = "0";
+      document.getElementById("comboNameInput").value = "";
+      document.getElementById("comboSortInput").value = String(state.combos.length + 1);
+      document.getElementById("comboFormHeading").textContent = "Thêm Combo thuốc mới";
+      resetDrugRows(editorRows);
+    };
+
+    const shortcutBtn = document.getElementById("btnManageCombosShortcut");
+    if (shortcutBtn) {
+      shortcutBtn.addEventListener("click", () => {
+        switchToTab("tab-settings");
+        const card = document.getElementById("comboManagerCard");
+        if (card) card.scrollIntoView({ behavior: "smooth" });
+      });
+    }
+
+    document.getElementById("btnAddComboEditorRow").addEventListener("click", () => {
+      const row = addDrugRow(editorRows);
+      row.querySelector(".drug-row-select").focus();
+    });
+    document.getElementById("btnResetComboEditor").addEventListener("click", resetComboForm);
+
+    document.getElementById("btnSaveCombo").addEventListener("click", async () => {
+      const id = Number(document.getElementById("comboEditId").value) || 0;
+      const name = document.getElementById("comboNameInput").value.trim();
+      const sortOrder = parseInt(document.getElementById("comboSortInput").value, 10) || 50;
+      const ser = serializeDrugRows(editorRows, null, "");
+      if (ser.error) return showToast(ser.error, "error");
+      if (!name) return showToast("Vui lòng nhập tên hiển thị cho Combo!", "error");
+
+      const parsed = parseDrugsTextToItems(ser.text);
+      const items = parsed.items.map((x) => ({ medicine_name: x.name, quantity: x.quantity }));
+      if (!items.length) return showToast("Vui lòng chọn ít nhất 1 loại thuốc và số lượng!", "error");
+
+      try {
+        await invokeBackend("save_drug_combo", { id, name, items, sort_order: sortOrder });
+        await loadCombos();
+        renderCombosTable();
+        resetComboForm();
+        showToast(id > 0 ? "Đã cập nhật Combo thuốc!" : "Đã thêm Combo thuốc mới!", "success");
+      } catch (err) {
+        showToast("Lỗi lưu Combo: " + err.message, "error");
+      }
+    });
+
+    document.getElementById("combosTbody").addEventListener("click", async (e) => {
+      const editBtn = e.target.closest(".btn-edit-combo");
+      if (editBtn) {
+        const cid = Number(editBtn.dataset.id);
+        const combo = state.combos.find((x) => x.id === cid);
+        if (!combo) return;
+        document.getElementById("comboEditId").value = String(combo.id);
+        document.getElementById("comboNameInput").value = combo.name;
+        document.getElementById("comboSortInput").value = String(combo.sort_order || 50);
+        document.getElementById("comboFormHeading").textContent = `Đang sửa Combo: ${combo.name}`;
+        applyComboToRows(editorRows, combo.items, false);
+        document.getElementById("comboNameInput").focus();
+        return;
+      }
+      const delBtn = e.target.closest(".btn-del-combo");
+      if (delBtn) {
+        const cid = Number(delBtn.dataset.id);
+        if (!confirm("Xóa Combo thuốc này?")) return;
+        try {
+          await invokeBackend("delete_drug_combo", { id: cid });
+          await loadCombos();
+          renderCombosTable();
+          showToast("Đã xóa Combo thuốc!", "success");
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      }
+    });
+
+    document.getElementById("btnMineCombos").addEventListener("click", async () => {
+      const panel = document.getElementById("minedCombosPanel");
+      const listEl = document.getElementById("minedCombosList");
+      try {
+        const mined = await invokeBackend("mine_top_combos", { limit: 20 });
+        panel.classList.remove("hidden");
+        if (!mined || !mined.length) {
+          listEl.innerHTML = `<p class="muted">Chưa có đủ dữ liệu đơn thuốc để thống kê.</p>`;
+          return;
+        }
+        listEl.innerHTML = mined
+          .map(
+            (m, i) => `<div class="mini-row" style="align-items:center;">
+              <div><strong>#${i + 1} (${m.count} lần — ${m.percentage}%)</strong>: ${escapeHtml(m.label)}</div>
+              <button type="button" class="btn btn-outline btn-sm btn-use-mined" data-idx="${i}">+ Nạp vào ô tạo Combo</button>
+            </div>`
+          )
+          .join("");
+        listEl.querySelectorAll(".btn-use-mined").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const m = mined[Number(btn.dataset.idx)];
+            if (!m) return;
+            document.getElementById("comboEditId").value = "0";
+            document.getElementById("comboNameInput").value = m.label.slice(0, 48);
+            document.getElementById("comboSortInput").value = String(state.combos.length + 1);
+            document.getElementById("comboFormHeading").textContent = "Tạo Combo từ thống kê thực tế";
+            applyComboToRows(editorRows, m.items, false);
+            document.getElementById("comboNameInput").focus();
+          });
+        });
+      } catch (err) {
+        showToast(err.message, "error");
       }
     });
   }
@@ -479,9 +795,16 @@
       document.getElementById("yearOfBirth").value = "2000";
       document.getElementById("address").value = "Không";
       document.getElementById("examine").value = "Không";
+      state.examineAutoFilled = false;
+      const stripEl = document.getElementById("tkQuickStrip");
+      if (stripEl) stripEl.classList.add("hidden");
       resetDrugRows(createDrugRowsEl);
       document.getElementById("protocol").value = "Không";
     }
+
+    document.getElementById("examine").addEventListener("input", () => {
+      state.examineAutoFilled = false;
+    });
 
     document.getElementById("btnResetForm").addEventListener("click", resetFieldsKeepDate);
 
@@ -1411,7 +1734,7 @@
       try {
         const res = await invokeBackend("unlock_encrypted_bundle", { password: pw });
         closeUnlockModal();
-        await Promise.all([loadLocations(), loadMedicines(), loadSystemInfo()]);
+        await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSystemInfo()]);
         state.page = 1;
         await loadVisits();
         showToast(`Giải mã thành công! Đã nạp ${(res.visit_count || 0).toLocaleString("vi-VN")} lượt khám.`, "success");
@@ -1434,6 +1757,11 @@
     refreshAllDrugSelects();
   }
 
+  async function loadCombos() {
+    state.combos = (await invokeBackend("list_drug_combos", {})) || [];
+    renderAllComboBars();
+  }
+
   async function bootstrap() {
     initTabs();
     initPatientSearch();
@@ -1445,14 +1773,16 @@
     initDrugTab();
     initReportTab();
     initSettingsTab();
+    initComboManager();
 
     try {
       const info = await invokeBackend("system_info", {});
-      await Promise.all([loadLocations(), loadMedicines(), loadSystemInfo()]);
+      await Promise.all([loadLocations(), loadMedicines(), loadCombos(), loadSystemInfo()]);
       attachAddressAutocomplete(document.getElementById("address"), document.getElementById("addressDropdown"));
       attachAddressAutocomplete(document.getElementById("editAddress"), document.getElementById("editAddressDropdown"));
       resetDrugRows(document.getElementById("createDrugRows"));
       resetDrugRows(document.getElementById("importDrugRows"));
+      resetDrugRows(document.getElementById("comboEditorRows"));
       await loadVisits();
       // Auto-prompt to unlock clinic_data.enc when opening on a new PC with 0 visits yet
       if (info && info.has_encrypted_bundle && (info.visit_count || 0) === 0) {
